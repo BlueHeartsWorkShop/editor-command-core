@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-28
+
+### 수정
+
+- GitHub Actions OIDC Trusted Publishing + Sigstore provenance로 정식 배포 (`0.1.0` 초기 스테이징 충돌 해소).
+
 ## [0.1.0] - 2026-12-28
 
 ### 추가
@@ -20,5 +26,6 @@
 - 타입 선언을 포함한 ESM·CommonJS 빌드.
 - 영문·한국어 문서 사이트와 인터랙티브 데모.
 
-[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/BlueHeartsWorkShop/editor-command-core/releases/tag/v0.1.0
