@@ -63,7 +63,7 @@ const toolsetState = useToolset(toolset);
 </template>
 ```
 
-현재 effect scope가 해제되면 구독이 끝납니다. 컴포저블은 컴포넌트 `setup`이나 `effectScope` 안에서 호출하세요. scope 밖에서 호출하면 매니저가 dispose될 때까지 구독이 유지됩니다.
+현재 effect scope가 해제되면 구독이 끝납니다. 컴포저블은 컴포넌트 `setup`이나 `effectScope` 안에서 호출하세요. scope 밖에서는 구독하지 않으므로 갱신되지 않는 현재 스냅샷을 받고 콘솔 경고가 출력됩니다. 수명을 직접 관리하려면 `{ snapshot, stop }`을 반환하는 `useExternalStoreWithStop(store)`를 사용하세요.
 
 ## Svelte 4와 5
 

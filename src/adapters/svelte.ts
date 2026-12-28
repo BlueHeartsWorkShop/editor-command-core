@@ -20,7 +20,12 @@ export function toSvelteStore<TSnapshot>(
         current = next;
         run(next);
       });
-      run(current);
+      try {
+        run(current);
+      } catch (error) {
+        unsubscribe();
+        throw error;
+      }
       return unsubscribe;
     },
   };

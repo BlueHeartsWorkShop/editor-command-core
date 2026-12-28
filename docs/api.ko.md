@@ -35,6 +35,8 @@ class PriorityCommandQueue implements DisposableStore<CommandQueueSnapshot> {
 
 `enqueue`는 큐가 dispose된 경우 throw하며, `priority`가 유한하지 않으면 `RangeError`를 던집니다.
 
+**abort 신호를 따르세요.** `execute(signal)`은 `signal`이 abort되면 멈춰야 합니다. 취소하면 handle은 즉시 reject되고 `drain()`도 그 커맨드를 기다리지 않지만, 신호를 무시하는 커맨드는 계속 실행되며 끝날 때까지 concurrency 슬롯을 차지합니다. `dispose()`는 모든 `drain()` 대기를 해제하고 마지막 idle 스냅샷을 전달합니다.
+
 ```ts
 interface QueuedCommand<TResult = unknown> {
   id?: string;                 // 기본값 "command-N"
@@ -108,7 +110,11 @@ class HistoryManager implements DisposableStore<HistorySnapshot> {
 | `maxDepth` | `number` | `Infinity` | 0 이상의 정수 또는 `Infinity`. |
 | `mergeWindowMs` | `number` | `500` | 0 이상의 유한한 수. |
 
-`clear()`는 아무것도 되돌리지 않고 두 스택을 비웁니다. dirty 문서는 dirty 상태로 남습니다.
+`clear()`는 아무것도 되돌리지 않고 두 스택을 비웁니다. dirty 문서는 dirty 상태로 남습니다. `dispose()` 이후의 `clear()`는 다른 변경 메서드처럼 reject됩니다.
+
+트랜잭션 콜백 안에서는 `tx`를 사용하세요. 그 안에서 매니저의 메서드를 동기적으로 호출하면 reject됩니다. `await` 이후의 호출은 외부 호출과 구분할 수 없어 트랜잭션 뒤에 대기하므로, 콜백 안에서 이를 await하면 끝나지 않습니다. 중첩 트랜잭션이 실행되는 동안 바깥 `tx`는 reject됩니다. await하거나 catch하지 않은 중첩 트랜잭션이 실패하면 바깥 트랜잭션도 롤백됩니다. 중첩 트랜잭션의 롤백 자체가 실패하면, 그 에러를 catch해도 바깥 트랜잭션은 reject되고 `isDirty`가 `true`가 됩니다.
+
+**커맨드 훅 안에서 매니저를 호출하지 마세요.** 커맨드의 `execute`, `undo`, `redo` 안에서 `history.execute()`, `undo()`, `redo()`, `transaction()`을 호출하고 그 Promise를 await하거나 return하면 직렬화 큐가 교착 상태에 빠집니다. 새 작업은 현재 작업을 기다리고, 현재 작업은 새 작업을 기다리기 때문입니다. 트랜잭션 안에서의 동기 호출은 교착 대신 reject됩니다.
 
 ```ts
 interface HistoryCommand {
@@ -167,6 +173,7 @@ class ToolsetManager<TToolId extends string, TContext = unknown>
   pushTemporary(toolId: TToolId): boolean;
   popTemporary(): TToolId | undefined;
   bindShortcuts(target: EventTarget): Unsubscribe;
+  refresh(): void;
   subscribe(listener: StoreListener): Unsubscribe;
   getSnapshot(): ToolsetSnapshot<TToolId>;
   dispose(): void;
@@ -182,6 +189,12 @@ class ToolsetManager<TToolId extends string, TContext = unknown>
 | `activate` | 훅 안에서 호출, 이미 유일한 활성 도구, `canTransitionTo` 실패 |
 | `pushTemporary` | 훅 안에서 호출, dispose됨, 알 수 없는 도구, 이미 활성, `canActivate` 실패 |
 | `popTemporary` | 훅 안에서 호출, dispose됨, 스택이 비어 있음 |
+
+`refresh()`는 `availableTools`를 다시 계산하고 구독자에게 알립니다. `context`를 바꾼 뒤 호출하세요.
+
+훅 에러: `pushTemporary`에서 `onEnter`가 throw하면 push가 롤백됩니다. `activate`와 `popTemporary`는 전환을 끝낸 뒤 에러를 다시 던집니다(여러 개면 `AggregateError`). 스냅샷 계산 중 `canActivate`가 throw하면 해당 도구를 사용 불가로 처리하고 에러를 보고합니다.
+
+단축키: 단독 modifier(`"Alt"`, `"Shift"` 등)와 Shift+숫자(`"Shift+1"`)를 지원합니다. 일치한 keydown은 `preventDefault`합니다. 이미 `defaultPrevented`인 이벤트, 편집 가능한 필드의 입력, 버튼·링크 등 컨트롤 위의 Space는 무시합니다.
 
 ```ts
 interface ToolDefinition<TToolId extends string, TContext = unknown> {
@@ -208,7 +221,7 @@ interface ToolsetSnapshot<TToolId extends string> {
   baseTool: TToolId;
   temporaryStack: readonly TToolId[];
   isTemporary: boolean;
-  availableTools: readonly TToolId[]; // 마지막 상태 변경 시점 기준
+  availableTools: readonly TToolId[]; // 마지막 상태 변경 또는 refresh() 시점 기준
 }
 
 interface ToolTransitionInfo<TToolId extends string> {
@@ -232,7 +245,9 @@ interface ExternalStore<TSnapshot> {
   getSnapshot(): TSnapshot;
 }
 
-interface DisposableStore<TSnapshot> extends ExternalStore<TSnapshot>, Disposable {
+interface DisposableResource { [Symbol.dispose](): void; } // 표준 Disposable과 구조 동일
+
+interface DisposableStore<TSnapshot> extends ExternalStore<TSnapshot>, DisposableResource {
   dispose(): void;
 }
 
@@ -282,6 +297,9 @@ function useToolset<TToolId extends string, TContext = unknown>(
 
 ```ts
 function useExternalStore<TSnapshot>(store: ExternalStore<TSnapshot>): Readonly<ShallowRef<TSnapshot>>;
+function useExternalStoreWithStop<TSnapshot>(
+  store: ExternalStore<TSnapshot>,
+): { snapshot: Readonly<ShallowRef<TSnapshot>>; stop: Unsubscribe };
 function useCommandQueue(queue: PriorityCommandQueue): Readonly<ShallowRef<CommandQueueSnapshot>>;
 function useHistory(history: HistoryManager): Readonly<ShallowRef<HistorySnapshot>>;
 function useToolset<TToolId extends string, TContext = unknown>(

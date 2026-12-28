@@ -77,6 +77,15 @@ function Canvas({ editor }: { editor: Editor }) {
   const [draft, setDraft] = useState<(Box & { kind: ShapeKind }) | null>(null);
   const drag = useRef<Drag | null>(null);
 
+  // Undo/redo moves the node under an active drag, so end that drag.
+  useEffect(
+    () =>
+      editor.onRewind(() => {
+        if (drag.current?.mode === "move") drag.current = null;
+      }),
+    [editor],
+  );
+
   const screenPoint = (event: ReactPointerEvent<SVGSVGElement>): Point => {
     const rect = event.currentTarget.getBoundingClientRect();
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
@@ -157,7 +166,7 @@ function Canvas({ editor }: { editor: Editor }) {
     }
   }
 
-  function handleNodeKey(event: ReactKeyboardEvent, node: ShapeNode) {
+  function handleNodeKey(event: ReactKeyboardEvent<SVGGElement>, node: ShapeNode) {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const step = event.shiftKey ? 20 : 4;
     const offsets: Record<string, Point> = {
@@ -171,11 +180,20 @@ function Canvas({ editor }: { editor: Editor }) {
       event.preventDefault();
       setSelected(node.id);
       editor.moveNode(node.id, node, { x: node.x + offset.x, y: node.y + offset.y });
-    } else if (event.key === "Enter") {
+    } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       setSelected(node.id);
     } else if ((event.key === "Delete" || event.key === "Backspace") && !isInTransaction) {
       event.preventDefault();
+      // Keep keyboard focus in the canvas: move to the neighbouring node, if any.
+      const index = nodes.findIndex((candidate) => candidate.id === node.id);
+      const neighbour = nodes[index + 1] ?? nodes[index - 1];
+      const svg = event.currentTarget.ownerSVGElement;
+      const next = neighbour
+        ? svg?.querySelector<SVGGElement>(`[data-node-id="${neighbour.id}"]`)
+        : svg;
+      next?.focus();
+      setSelected(neighbour?.id ?? null);
       editor.deleteNode(node.id);
     }
   }
@@ -241,10 +259,29 @@ function Canvas({ editor }: { editor: Editor }) {
   );
 }
 
+/** Moves focus between a toolbar's enabled buttons with the arrow, Home and End keys. */
+function handleToolbarKey(event: ReactKeyboardEvent<HTMLDivElement>) {
+  const buttons = Array.from(
+    event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+  );
+  const index = buttons.indexOf(event.target as HTMLButtonElement);
+  if (index < 0) return;
+  const targets: Record<string, number> = {
+    ArrowLeft: (index - 1 + buttons.length) % buttons.length,
+    ArrowRight: (index + 1) % buttons.length,
+    Home: 0,
+    End: buttons.length - 1,
+  };
+  const target = targets[event.key];
+  if (target === undefined) return;
+  event.preventDefault();
+  buttons[target]?.focus();
+}
+
 function ToolStack({ editor }: { editor: Editor }) {
-  const { baseTool, temporaryStack, activeTool } = useToolset(editor.toolset);
+  const { baseTool, temporaryStack } = useToolset(editor.toolset);
   return (
-    <p className="stack" aria-label={`Tool stack: base ${baseTool}, active ${activeTool}`}>
+    <p className="stack" role="status">
       <span className="badge" data-status="base">
         base: {baseTool}
       </span>
@@ -259,12 +296,17 @@ function ToolStack({ editor }: { editor: Editor }) {
 
 function Header({ editor }: { editor: Editor }) {
   const { activeTool } = useToolset(editor.toolset);
-  const { canUndo, canRedo, isDirty } = useHistory(editor.history);
+  const { canUndo, canRedo, isDirty, isInTransaction } =useHistory(editor.history);
 
   return (
     <header className="topbar">
       <h1>editor-command-core</h1>
-      <div className="group" role="toolbar" aria-label="Drawing tools">
+      <div
+        className="group"
+        role="toolbar"
+        aria-label="Drawing tools"
+        onKeyDown={handleToolbarKey}
+      >
         {TOOLS.map((tool) => (
           <button
             key={tool.id}
@@ -277,11 +319,11 @@ function Header({ editor }: { editor: Editor }) {
           </button>
         ))}
       </div>
-      <div className="group" role="toolbar" aria-label="History">
-        <button type="button" disabled={!canUndo} onClick={editor.undo} title="Cmd/Ctrl+Z">
+      <div className="group" role="toolbar" aria-label="History" onKeyDown={handleToolbarKey}>
+        <button type="button" disabled={!canUndo || isInTransaction} onClick={editor.undo} title="Cmd/Ctrl+Z">
           Undo
         </button>
-        <button type="button" disabled={!canRedo} onClick={editor.redo} title="Cmd/Ctrl+Shift+Z">
+        <button type="button" disabled={!canRedo || isInTransaction} onClick={editor.redo} title="Cmd/Ctrl+Shift+Z">
           Redo
         </button>
         <button type="button" onClick={() => editor.history.markSaved()}>
@@ -418,21 +460,18 @@ export function App() {
   const [editor] = useState(createEditor);
 
   useEffect(() => {
-    // Keeps Space working as "press" on keyboard-focused buttons. This listener sits on
-    // `document`, so it runs before the toolset's `window` listener.
-    const keepButtonSpace = (event: KeyboardEvent) => {
-      if (event.code === "Space" && event.target instanceof HTMLButtonElement) {
-        event.stopPropagation();
-      }
-    };
     const historyKeys = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (editor.history.getSnapshot().isInTransaction) return;
       const key = event.key.toLowerCase();
-      if (key === "z") {
+      // Non-Latin layouts and IMEs report no ASCII letter; fall back to the physical key.
+      // Latin layouts such as QWERTZ keep using `key`, where `code` would be wrong.
+      const physical = /^[\x20-\x7e]$/.test(key) ? "" : event.code;
+      if (key === "z" || physical === "KeyZ") {
         event.preventDefault();
         if (event.shiftKey) editor.redo();
         else editor.undo();
-      } else if (key === "y") {
+      } else if (key === "y" || physical === "KeyY") {
         event.preventDefault();
         editor.redo();
       }
@@ -444,7 +483,6 @@ export function App() {
       }
     };
 
-    document.addEventListener("keydown", keepButtonSpace);
     document.addEventListener("mousedown", keepFocus);
     window.addEventListener("keydown", historyKeys);
     const unbind = editor.toolset.bindShortcuts(window);
@@ -452,7 +490,6 @@ export function App() {
       unbind();
       window.removeEventListener("keydown", historyKeys);
       document.removeEventListener("mousedown", keepFocus);
-      document.removeEventListener("keydown", keepButtonSpace);
     };
   }, [editor]);
 

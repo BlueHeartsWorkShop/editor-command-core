@@ -8,6 +8,21 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-28
+
+### 변경
+
+- `.github/workflows/release.yml`을 `build`(`contents: read`)와 `publish`(`id-token: write`, `environment: npm`) 두 job으로 분리해 패킹된 tarball 아티팩트만 배포하도록 강화하고, `origin/main` 조상 커밋 검증 및 프리릴리스(`--tag next` / `--prerelease`) 지원을 추가했습니다.
+- `moduleResolution: "node"`(node10) 소비자를 위해 `package.json`에 `typesVersions`를 추가하고 배포 `files`에 `CHANGELOG.ko.md`를 포함했습니다.
+
+### 수정
+
+- **HistoryManager**: 중첩 트랜잭션의 롤백 실패를 바깥 트랜잭션으로 전파해 에러를 catch하더라도 손상된 상태가 커밋되지 않도록 수정했습니다. 트랜잭션 콜백이 예외를 던진 뒤 아직 시작되지 않은 대기 `tx` 작업 실행을 건너뛰며, 복구/롤백 실패 시 `savedCursor = null`(`isDirty = true`)로 설정하고, `maxDepth`, `mergeWith` 롤백, `clear()`/`dispose()` 직렬화, 재진입 동작을 강화했습니다.
+- **ToolsetManager**: 전환 맵 조회에 `Object.hasOwn`을 사용해 `Object.prototype` 충돌을 차단했습니다. macOS `Alt` 데드 키(`Dead`)의 물리 `code` 폴백을 지원하고, `event.key`가 없는 합성 키보드 이벤트를 안전하게 처리하며, `canActivate` 가드를 `run()`으로 감쌌습니다. 또한 `store.invalidate()` 중 `canActivate`에서 `dispose()`된 경우를 포함해 `dispose()` 이후 남은 라이프사이클 훅 실행을 중단하고, stale 홀드 해제 시 `unbind()`/`dispose()`된 리스너 재진입을 차단하며, `pushTemporary` 롤백의 `onResume` 중 해제된 홀드 도구가 정상 pop되도록 수정했습니다.
+- **PriorityCommandQueue & StoreEmitter**: 비표준 `AbortController` 폴리필이 동기 throw하더라도 Promise가 영구 대기하지 않도록 `abort()` 전에 `reject()`를 호출합니다. `Uint8Array` 등 `ArrayBufferView` 스냅샷에 대한 `Object.freeze`를 건너뛰고 재진입 리스너·해제 경로를 강화했습니다.
+- **Vue & Svelte 어댑터**: `window`가 없는 Vue 컴포넌트에서는 구독을 `onBeforeMount`로 미뤄 SSR 구독 누수를 막으면서 비-DOM 커스텀 렌더러 반응성을 유지합니다. effect scope 밖 호출 시 경고 및 누수 방지, `useExternalStoreWithStop` 추가, Svelte 어댑터 에러 정리를 보강했습니다.
+- **데모 & 문서**: 트랜잭션 진행 중 Undo/Redo를 비활성화하고 이동할 도형이 없을 때 `"Already aligned."`를 표시하도록 개선했습니다. 커맨드 훅 재진입 교착 경고와 중첩 롤백 동작, 강화된 릴리스 보안 가이드를 문서화하고 CI 매트릭스에 Node 20을 추가했습니다.
+
 ## [0.1.1] - 2026-12-28
 
 ### 수정
@@ -26,6 +41,7 @@
 - 타입 선언을 포함한 ESM·CommonJS 빌드.
 - 영문·한국어 문서 사이트와 인터랙티브 데모.
 
-[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/BlueHeartsWorkShop/editor-command-core/releases/tag/v0.1.0

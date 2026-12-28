@@ -14,7 +14,7 @@
    npm publish --access public
    ```
 
-2. **GitHub environment.** *Settings → Environments*에서 `npm` 환경을 만듭니다. 릴리스에 승인이 필요하면 required reviewers를 추가합니다.
+2. **GitHub environment 및 태그 보호.** *Settings → Environments*에서 `npm` 환경을 만들고 **required reviewers**를 필수 설정합니다. **Deployment branches and tags**는 `main`과 `v*`로 제한하고, `v*` 태그에 **tag ruleset**을 추가합니다(태그 이름 제한만으로는 쓰기 권한자가 병합되지 않은 커밋에 태그를 붙이는 것을 막지 못합니다).
 
 3. **Trusted publisher.** 최신 npm CLI로 등록합니다.
 
@@ -47,11 +47,16 @@
 
 ## 워크플로가 하는 일
 
-1. 설치 후 `pnpm check`를 실행하고 문서를 빌드합니다.
-2. 모든 진입점을 ESM과 CommonJS로 import해 봅니다.
-3. 태그가 `package.json`과 일치하는지 확인합니다.
-4. provenance와 함께 배포하며, 해당 버전이 이미 npm에 있으면 건너뜁니다.
-5. 태그(없는 경우)와 GitHub Release를 생성합니다.
+빌드·테스트 의존성이 `id-token: write` 권한으로 실행되지 않도록 워크플로는 두 job으로 분리되어 있습니다.
+
+1. **`build` job (`contents: read`):**
+   - 의존성을 설치하고 `pnpm check`와 문서 빌드를 실행합니다.
+   - 모든 진입점을 ESM과 CommonJS로 import해 봅니다.
+   - 태그가 `package.json`과 일치하는지, `HEAD`가 `origin/main`의 조상인지 확인합니다.
+   - `npm pack`으로 tarball을 생성해 아티팩트로 업로드합니다.
+2. **`publish` job (`contents: write`, `id-token: write`, `environment: npm`):**
+   - 업로드된 tarball을 받아 `--provenance --access public`(버전에 `-`가 있으면 `--tag next` 추가)으로 배포하며, 해당 버전이 이미 npm에 있으면 건너뜁니다.
+   - 태그(없는 경우)와 GitHub Release(프리릴리스는 `--prerelease` 추가)를 생성합니다.
 
 이미 릴리스한 버전에 워크플로를 다시 실행해도 안전합니다.
 

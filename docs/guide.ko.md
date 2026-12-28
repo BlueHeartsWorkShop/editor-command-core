@@ -181,10 +181,14 @@ await history.transaction("Align shapes", async (tx) => {
 });
 ```
 
-트랜잭션 전체가 undo 항목 하나가 됩니다. 콜백이 throw하거나 내부 커맨드가 하나라도 실패하면(그 에러를 catch했더라도), 적용된 커맨드를 역순으로 되돌리고 트랜잭션은 reject됩니다.
+트랜잭션 전체가 undo 항목 하나가 됩니다. 콜백이 throw하거나 내부 커맨드가 하나라도 실패하면(그 에러를 catch했더라도), 적용된 커맨드를 역순으로 되돌리고 트랜잭션은 reject됩니다. 단, 중첩 트랜잭션의 실패를 catch하면 그 중첩 범위만 롤백되며, 중첩 롤백 자체가 실패한 경우에는 바깥 트랜잭션도 함께 중단·롤백됩니다.
 
 ::: danger `history`가 아니라 `tx`를 사용하세요
 콜백 안에서 호출한 `history` 작업은 실행 중인 트랜잭션 뒤에 대기합니다. 그 자리에서 await하면 교착 상태가 됩니다.
+:::
+
+::: danger 커맨드 훅 안에서 `history`를 호출하지 마세요
+커맨드의 `execute`, `undo`, `redo` 안에서 `history.execute()`, `undo()`, `redo()`, `transaction()`을 호출하고 그 Promise를 await하거나 return하면 직렬화 큐가 교착 상태에 빠집니다.
 :::
 
 ### 병합

@@ -35,6 +35,8 @@ class PriorityCommandQueue implements DisposableStore<CommandQueueSnapshot> {
 
 `enqueue` throws if the queue is disposed, or `RangeError` if `priority` is not finite.
 
+**Respect the abort signal.** `execute(signal)` should stop when `signal` aborts. Cancelling rejects the handle at once and `drain()` stops waiting for that command, but a command that ignores the signal keeps running and holds its concurrency slot until it settles. `dispose()` releases every `drain()` waiter and publishes a final idle snapshot.
+
 ```ts
 interface QueuedCommand<TResult = unknown> {
   id?: string;                 // default "command-N"
@@ -108,7 +110,11 @@ class HistoryManager implements DisposableStore<HistorySnapshot> {
 | `maxDepth` | `number` | `Infinity` | Nonnegative integer or `Infinity`. |
 | `mergeWindowMs` | `number` | `500` | Finite and nonnegative. |
 
-`clear()` empties both stacks without undoing anything. A dirty document stays dirty.
+`clear()` empties both stacks without undoing anything. A dirty document stays dirty. After `dispose()`, `clear()` rejects like the other mutators.
+
+Inside a transaction callback, use `tx`. Calling the manager's own methods synchronously there rejects. After an `await` such a call cannot be told apart from an outside caller, so it is queued behind the transaction: awaiting it inside the callback never settles. While a nested transaction runs, the outer `tx` rejects. A failed nested transaction that was never awaited or caught rolls back the outer one. If a nested rollback itself fails, the outer transaction rejects even when you catch that error, and `isDirty` becomes `true`.
+
+**Do not call the manager from a command hook.** Calling `history.execute()`, `undo()`, `redo()` or `transaction()` from inside a command's `execute`, `undo` or `redo` and awaiting or returning that promise deadlocks the serialized queue: the new operation waits for the current one, which waits for the new one. Inside a transaction, a synchronous call rejects instead.
 
 ```ts
 interface HistoryCommand {
@@ -167,6 +173,7 @@ class ToolsetManager<TToolId extends string, TContext = unknown>
   pushTemporary(toolId: TToolId): boolean;
   popTemporary(): TToolId | undefined;
   bindShortcuts(target: EventTarget): Unsubscribe;
+  refresh(): void;
   subscribe(listener: StoreListener): Unsubscribe;
   getSnapshot(): ToolsetSnapshot<TToolId>;
   dispose(): void;
@@ -182,6 +189,12 @@ The constructor throws on duplicate tool ids or an unknown `initialTool`, and ca
 | `activate` | Called from a hook, already the only active tool, or `canTransitionTo` fails |
 | `pushTemporary` | Called from a hook, disposed, unknown, already active, or `canActivate` fails |
 | `popTemporary` | Called from a hook, disposed, or the stack is empty |
+
+`refresh()` recomputes `availableTools` and notifies subscribers; call it after changing `context`.
+
+Hook errors: if `onEnter` throws in `pushTemporary`, the push is rolled back. In `activate` and `popTemporary` the transition completes and the errors are rethrown (`AggregateError` if several). A `canActivate` that throws while the snapshot is computed marks that tool unavailable and reports the error.
+
+Shortcuts: standalone modifiers (`"Alt"`, `"Shift"`, …) and shifted digits (`"Shift+1"`) are supported. A matching keydown is `preventDefault`ed. Events already `defaultPrevented`, typing in editable fields, and Space on buttons, links and similar controls are ignored.
 
 ```ts
 interface ToolDefinition<TToolId extends string, TContext = unknown> {
@@ -208,7 +221,7 @@ interface ToolsetSnapshot<TToolId extends string> {
   baseTool: TToolId;
   temporaryStack: readonly TToolId[];
   isTemporary: boolean;
-  availableTools: readonly TToolId[]; // as of the last state change
+  availableTools: readonly TToolId[]; // as of the last state change or refresh()
 }
 
 interface ToolTransitionInfo<TToolId extends string> {
@@ -232,7 +245,9 @@ interface ExternalStore<TSnapshot> {
   getSnapshot(): TSnapshot;
 }
 
-interface DisposableStore<TSnapshot> extends ExternalStore<TSnapshot>, Disposable {
+interface DisposableResource { [Symbol.dispose](): void; } // structurally the standard Disposable
+
+interface DisposableStore<TSnapshot> extends ExternalStore<TSnapshot>, DisposableResource {
   dispose(): void;
 }
 
@@ -282,6 +297,9 @@ function useToolset<TToolId extends string, TContext = unknown>(
 
 ```ts
 function useExternalStore<TSnapshot>(store: ExternalStore<TSnapshot>): Readonly<ShallowRef<TSnapshot>>;
+function useExternalStoreWithStop<TSnapshot>(
+  store: ExternalStore<TSnapshot>,
+): { snapshot: Readonly<ShallowRef<TSnapshot>>; stop: Unsubscribe };
 function useCommandQueue(queue: PriorityCommandQueue): Readonly<ShallowRef<CommandQueueSnapshot>>;
 function useHistory(history: HistoryManager): Readonly<ShallowRef<HistorySnapshot>>;
 function useToolset<TToolId extends string, TContext = unknown>(

@@ -6,19 +6,24 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write # npm Trusted Publishing (OIDC)
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
+    # Manual runs publish from main only.
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: npm
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - uses: pnpm/action-setup@v4
@@ -27,8 +32,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          package-manager-cache: false
-      - run: npm install -g npm@latest
+          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm docs:build
@@ -54,7 +58,8 @@ jobs:
             }
           '
 
-      - name: Validate tag against package.json
+      - name: Validate tag and commit
+        id: meta
         run: |
           VERSION="$(node -p 'require("./package.json").version')"
           TAG="v$VERSION"
@@ -62,21 +67,61 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $VERSION"
             exit 1
           fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The release commit is not on main"
+            exit 1
+          fi
           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null &&
              [ "$(git rev-list -n 1 "$TAG")" != "$(git rev-parse HEAD)" ]; then
             echo "::error::Tag $TAG already points to a different commit"
             exit 1
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Pack
+        run: |
+          mkdir -p pack-out
+          npm pack --pack-destination pack-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: pack-out/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: write
+      id-token: write # npm Trusted Publishing (OIDC)
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm install -g npm@latest
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: pack-out
 
       - name: Publish to npm
         run: |
           if [ "$(npm view "editor-command-core@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
             echo "editor-command-core@$VERSION is already published; skipping."
-          else
-            npm publish --provenance --access public
+            exit 0
           fi
+          args=(--provenance --access public)
+          if [[ "$VERSION" == *-* ]]; then args+=(--tag next); fi
+          npm publish "./pack-out/editor-command-core-$VERSION.tgz" "${args[@]}"
 
       - name: Create tag and GitHub Release
         env:
@@ -88,6 +133,8 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping."
-          else
-            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+            exit 0
           fi
+          args=(--verify-tag --title "$TAG" --generate-notes)
+          if [[ "$VERSION" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$TAG" "${args[@]}"

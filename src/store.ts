@@ -1,3 +1,12 @@
+import { reportAsyncError } from "./report-error.js";
+
+declare global {
+  // Lets the published types resolve without the "ESNext.Disposable" lib.
+  interface SymbolConstructor {
+    readonly dispose: unique symbol;
+  }
+}
+
 export type StoreListener = () => void;
 export type Unsubscribe = () => void;
 
@@ -6,12 +15,22 @@ export interface ExternalStore<TSnapshot> {
   getSnapshot(): TSnapshot;
 }
 
-export interface DisposableStore<TSnapshot> extends ExternalStore<TSnapshot>, Disposable {
+/** Structurally identical to the standard `Disposable`, without requiring its lib. */
+export interface DisposableResource {
+  [Symbol.dispose](): void;
+}
+
+export interface DisposableStore<TSnapshot> extends ExternalStore<TSnapshot>, DisposableResource {
   dispose(): void;
 }
 
 export const DISPOSE_SYMBOL: typeof Symbol.dispose =
   Symbol.dispose ?? (Symbol.for("Symbol.dispose") as typeof Symbol.dispose);
+
+/** Array buffer views with elements cannot be frozen. */
+function freeze<T>(value: T): T {
+  return ArrayBuffer.isView(value) ? value : Object.freeze(value);
+}
 
 export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
   private readonly listeners = new Set<StoreListener>();
@@ -24,7 +43,7 @@ export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
     private readonly readSnapshot: () => TSnapshot,
     private readonly batchNotifications = true,
   ) {
-    this.snapshot = Object.freeze(readSnapshot());
+    this.snapshot = freeze(readSnapshot());
   }
 
   getSnapshot = (): TSnapshot => this.snapshot;
@@ -39,7 +58,7 @@ export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
   invalidate(): void {
     const snapshot = this.readSnapshot();
     if (Object.is(snapshot, this.snapshot)) return;
-    this.snapshot = Object.freeze(snapshot);
+    this.snapshot = freeze(snapshot);
     if (this.disposed) return;
     this.pending = true;
     if (!this.batchNotifications) {
@@ -61,7 +80,7 @@ export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
       try {
         listener();
       } catch (error) {
-        queueMicrotask(() => { throw error; });
+        reportAsyncError(error);
       }
     }
   }

@@ -181,10 +181,14 @@ await history.transaction("Align shapes", async (tx) => {
 });
 ```
 
-The transaction becomes one undo entry. If the callback throws, or any command inside it fails (even if you catch that error), applied commands are undone in reverse order and the transaction rejects.
+The transaction becomes one undo entry. If the callback throws, or any command inside it fails (even if you catch that error), applied commands are undone in reverse order and the transaction rejects. Catching a nested transaction's failure rolls back only that nested scope, unless the nested rollback itself fails (in which case the enclosing transaction also aborts and rolls back).
 
 ::: danger Use `tx`, not `history`
 A `history` call made inside the callback is queued behind the running transaction. Awaiting it there deadlocks.
+:::
+
+::: danger Do not call `history` from a command hook
+Calling `history.execute()`, `undo()`, `redo()` or `transaction()` from inside a command's `execute`, `undo` or `redo` and awaiting or returning that promise deadlocks the serialized queue.
 :::
 
 ### Merging

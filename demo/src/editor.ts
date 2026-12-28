@@ -122,6 +122,13 @@ export function createEditor() {
   const report = (error: unknown) =>
     notify(error instanceof Error ? error.message : String(error));
 
+  /** Told just before undo/redo, so an active gesture can drop its stale baseline. */
+  const rewindListeners = new Set<() => void>();
+  const rewind = (step: () => Promise<void>) => {
+    for (const listener of rewindListeners) listener();
+    step().catch(report);
+  };
+
   function moveCommand(
     id: string,
     from: Point,
@@ -246,6 +253,7 @@ export function createEditor() {
           const gap = Math.max(160, (Math.max(...centers) - first) / (sorted.length - 1));
           const middle =
             sorted.reduce((sum, n) => sum + n.y + n.height / 2, 0) / sorted.length;
+          let moved = 0;
           for (const [index, node] of sorted.entries()) {
             const to = {
               x: Math.round(first + gap * index - node.width / 2),
@@ -253,9 +261,11 @@ export function createEditor() {
             };
             if (to.x === node.x && to.y === node.y) continue;
             await tx.execute(moveCommand(node.id, { x: node.x, y: node.y }, to));
+            moved++;
           }
+          return moved;
         })
-        .then(() => notify("Aligned as one undoable transaction."))
+        .then((moved) => notify(moved ? "Aligned as one undoable transaction." : "Already aligned."))
         .catch(report);
     },
 
@@ -282,8 +292,13 @@ export function createEditor() {
         );
     },
 
-    undo: () => void history.undo().catch(report),
-    redo: () => void history.redo().catch(report),
+    undo: () => rewind(() => history.undo()),
+    redo: () => rewind(() => history.redo()),
+
+    onRewind(listener: () => void): () => void {
+      rewindListeners.add(listener);
+      return () => void rewindListeners.delete(listener);
+    },
 
     enqueue(name: keyof typeof CommandPriority) {
       const job = jobs[name];

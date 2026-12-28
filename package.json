@@ -1,6 +1,6 @@
 {
   "name": "editor-command-core",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "sideEffects": false,
   "license": "MIT",
@@ -58,7 +58,14 @@
       "require": { "types": "./dist/svelte.d.cts", "default": "./dist/svelte.cjs" }
     }
   },
-  "files": ["dist", "README.md", "README.ko.md", "LICENSE", "CHANGELOG.md"],
+  "files": ["dist", "README.md", "README.ko.md", "LICENSE", "CHANGELOG.md", "CHANGELOG.ko.md"],
+  "typesVersions": {
+    "*": {
+      "react": ["./dist/react.d.ts"],
+      "vue": ["./dist/vue.d.ts"],
+      "svelte": ["./dist/svelte.d.ts"]
+    }
+  },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit",

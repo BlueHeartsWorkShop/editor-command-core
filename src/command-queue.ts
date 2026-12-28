@@ -1,4 +1,5 @@
 import { BinaryHeap } from "./binary-heap";
+import { reportAsyncError } from "./report-error";
 import { DISPOSE_SYMBOL, StoreEmitter, type DisposableStore, type StoreListener } from "./store";
 
 export const CommandPriority = Object.freeze({
@@ -160,7 +161,11 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
     const cancel = (reason?: unknown) => this.cancelEntry(entry, reason);
     const signal = command.signal;
     if (signal?.aborted) {
-      cancel(signal.reason);
+      try {
+        cancel(signal.reason);
+      } catch (error) {
+        reportAsyncError(error);
+      }
       return { id, promise, cancel };
     }
     if (signal) {
@@ -202,33 +207,68 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
   }
 
   clear(reason?: unknown): void {
-    const entries = this.pending.toArray();
-    this.pending.clear();
-    for (const entry of entries) this.abortEntry(entry, reason);
-    if (entries.length > 0) this.store.invalidate();
-    this.resolveDrains();
+    const errors: unknown[] = [];
+    this.clearPending(errors, reason);
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, "Multiple abort errors occurred.");
   }
 
   drain(): Promise<void> {
-    if (this.isIdle) return Promise.resolve();
+    if (this.isDrained) return Promise.resolve();
     return new Promise((resolve) => this.drainWaiters.add(resolve));
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.clear();
-    for (const entry of this.running) this.abortEntry(entry);
+    const errors: unknown[] = [];
+    this.clearPending(errors);
+    for (const entry of this.running) {
+      try {
+        this.abortEntry(entry);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    // Aborted commands may never settle, so stop tracking them.
+    this.running.clear();
     this.store.invalidate();
+    this.store.flush();
     this.store.dispose();
+    this.releaseDrains();
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, "Multiple abort errors occurred.");
   }
 
   [DISPOSE_SYMBOL](): void {
     this.dispose();
   }
 
+  private clearPending(errors: unknown[], reason?: unknown): void {
+    const entries = this.pending.toArray();
+    this.pending.clear();
+    for (const entry of entries) {
+      try {
+        this.abortEntry(entry, reason);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (entries.length > 0) this.store.invalidate();
+    this.resolveDrains();
+  }
+
   private get isIdle(): boolean {
     return this.pending.isEmpty && this.running.size === 0;
+  }
+
+  /** Like `isIdle`, but ignores cancelled commands that are still winding down. */
+  private get isDrained(): boolean {
+    if (!this.pending.isEmpty) return false;
+    for (const entry of this.running) {
+      if (entry.status === "running") return false;
+    }
+    return true;
   }
 
   private schedulePump(): void {
@@ -253,13 +293,13 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
     try {
       if (entry.status === "cancelled") return;
       const resolve = await entry.execute(entry.controller.signal);
-      if (!entry.controller.signal.aborted) {
+      if (entry.status === "running") {
         this.completedCount++;
         this.record(entry, "completed");
         resolve();
       }
     } catch (error) {
-      if (!entry.controller.signal.aborted) {
+      if (entry.status === "running") {
         this.failedCount++;
         this.record(entry, "failed", error);
         entry.reject(error);
@@ -276,9 +316,12 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
   private cancelEntry(entry: QueueEntry, reason?: unknown): void {
     if (entry.status !== "queued" && entry.status !== "running") return;
     if (entry.status === "queued") this.pending.removeWhere((candidate) => candidate === entry);
-    this.abortEntry(entry, reason);
-    this.store.invalidate();
-    this.resolveDrains();
+    try {
+      this.abortEntry(entry, reason);
+    } finally {
+      this.store.invalidate();
+      this.resolveDrains();
+    }
   }
 
   private abortEntry(entry: QueueEntry, reason?: unknown): void {
@@ -287,8 +330,9 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
     this.cancelledCount++;
     this.record(entry, "cancelled", error);
     entry.detachSignal?.();
-    entry.controller.abort(reason);
+    // Reject first: a non-standard abort() that throws must not leave the handle pending.
     entry.reject(error);
+    entry.controller.abort(reason);
   }
 
   private record(entry: QueueEntry, status: CommandExecutionEvent["status"], error?: unknown): void {
@@ -309,7 +353,10 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
   }
 
   private resolveDrains(): void {
-    if (!this.isIdle) return;
+    if (this.isDrained) this.releaseDrains();
+  }
+
+  private releaseDrains(): void {
     for (const resolve of this.drainWaiters) resolve();
     this.drainWaiters.clear();
   }

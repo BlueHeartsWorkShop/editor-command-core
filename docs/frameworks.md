@@ -63,7 +63,7 @@ const toolsetState = useToolset(toolset);
 </template>
 ```
 
-Subscriptions end when the current effect scope is disposed. Call the composables inside a component `setup` or an `effectScope`; outside a scope the subscription lasts until the manager is disposed.
+Subscriptions end when the current effect scope is disposed. Call the composables inside a component `setup` or an `effectScope`. Outside a scope they do not subscribe: you get the current snapshot, which never updates, and a console warning. To manage the lifetime yourself, use `useExternalStoreWithStop(store)`, which returns `{ snapshot, stop }`.
 
 ## Svelte 4 and 5
 

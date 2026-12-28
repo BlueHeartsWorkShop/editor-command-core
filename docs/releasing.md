@@ -14,7 +14,7 @@ Releases are published by `.github/workflows/release.yml` using npm [Trusted Pub
    npm publish --access public
    ```
 
-2. **GitHub environment.** Create an environment named `npm` under *Settings → Environments*. Add required reviewers if releases should be approved.
+2. **GitHub environment & tag protection.** Create an environment named `npm` under *Settings → Environments*. Require **required reviewers**, restrict **Deployment branches and tags** to `main` and `v*`, and add a **tag ruleset** protecting `v*` tags (tag-name restrictions alone do not stop a write-access user from tagging an unmerged commit).
 
 3. **Trusted publisher.** With a current npm CLI:
 
@@ -47,11 +47,16 @@ Releases are published by `.github/workflows/release.yml` using npm [Trusted Pub
 
 ## What the workflow does
 
-1. Installs, runs `pnpm check` and builds the docs.
-2. Imports every entry point as ESM and CommonJS.
-3. Checks that the tag matches `package.json`.
-4. Publishes with provenance, or skips if that version is already on npm.
-5. Creates the tag (if missing) and the GitHub Release.
+The workflow is split into two jobs so untrusted build/test dependencies never execute with `id-token: write`:
+
+1. **`build` job (`contents: read`):**
+   - Installs dependencies, runs `pnpm check` and builds the docs.
+   - Imports every entry point as ESM and CommonJS.
+   - Verifies that the tag matches `package.json` and that `HEAD` is an ancestor of `origin/main`.
+   - Packs the package tarball (`npm pack`) and uploads it as a build artifact.
+2. **`publish` job (`contents: write`, `id-token: write`, `environment: npm`):**
+   - Downloads the packed tarball and publishes it with `--provenance --access public` (adding `--tag next` for prerelease versions containing `-`), or skips if that version is already on npm.
+   - Creates the tag (if missing) and the GitHub Release (adding `--prerelease` for prerelease versions).
 
 Re-running the workflow for a released version is safe.
 
