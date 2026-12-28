@@ -8,6 +8,26 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-28
+
+### 수정
+
+- **PriorityCommandQueue**: 6개 커맨드 상태 모두(`maxEventLog: 0` 포함)에 대해 `appendEvent()` + `store.invalidate()` + `emitEvent()`를 복원하고, `dispose()`에서 `eventListeners.clear()`를 복원했으며, `abortEntry()`가 `notify` 플래그를 준수하도록 수정해 `batchNotifications: false`에서 `clearPending()`이 1회만 알리도록 바로잡았습니다.
+- **HistoryManager**:
+  - `dispose()`에서 남은 `pendingEvictions`를 `"dispose"` 사유로 정리하고 `commit()`의 중복 깊이 퇴출을 제거해 모든 퇴출 항목이 정확히 한 번만 실행되도록 수정했습니다.
+  - 최상위 `bindDispose(command)`를 추출하고 `merge()`에서 기존 `disposables` 배열에 `push`하도록 변경해(O(1) 분할 상환) 클로저가 이전 커맨드를 붙잡지 않게 했습니다.
+  - `clear()` 항목을 `pendingEvictions`에 넣어 재진입 `dispose()` 시 남은 항목을 `"dispose"`로 정리하고 `"clear"` 이벤트를 건너뛰도록 수정했습니다. 롤백 중 재진입 `dispose()` 시 남은 커맨드의 `undo()`를 중단하고 `discardInFlight()`를 호출하며, 유한하지 않은 `command.timestamp`를 `RangeError`로 거부합니다.
+- **단축키 및 ToolsetManager**:
+  - `matchesShortcut()`에서 빈 단축키를 차단하고, 영문자·숫자·이름 있는 키의 예상치 못한 `Shift`를 거부(Shift 구두점은 유지)하며, CJK IME `Process` / `keyCode === 229` 이벤트를 무시하고 `event.composedPath?.()[0] ?? event.target`을 사용하도록 수정했습니다.
+  - `ToolsetManager` 생성 시 `initial.onEnter`를 초기 스냅샷 생성보다 먼저 실행해 `canActivate`가 컨텍스트 초기화 이후 1회만 실행되게 하고, `config.transitions`를 불변 `Map<TToolId, ReadonlySet<TToolId>>`로 스냅샷했습니다.
+- **StoreEmitter**: `flush()`에 `flushing` 가드와 반복 `while (this.pending && !this.disposed)` 루프를 추가해 `batchNotifications: false`에서의 재귀/중복 알림을 방지했습니다.
+
+### 문서 및 테스트
+
+- `README.md` 및 `README.ko.md`를 갱신했습니다(`IndexedBinaryHeap`, 큐·히스토리 lazy `StoreEmitter`, `onEvict` 및 `HistoryCommand.dispose`).
+- `docs/guide.md` 및 `docs/guide.ko.md`에 대칭적인 트러블슈팅 및 레시피 섹션을 추가했습니다.
+- `tests/arch-round1-regressions.test.ts`에 Round 1 회귀 테스트 14건을 추가했습니다(전체 168/168 통과).
+
 ## [0.2.1] - 2026-12-28
 
 ### 수정

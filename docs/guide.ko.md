@@ -395,6 +395,45 @@ unbind(); // removes listeners and ends any active hold
 | `ToolsetManager` | 단축키 바인딩을 해제하고 리스너를 제거합니다. |
 | `EditorCore` | 도구 모음, 큐, 히스토리 순으로 해제하며 모인 에러를 다시 던집니다(여럿이면 `AggregateError`). |
 
+## 트러블슈팅 및 레시피
+
+### 단축키 충돌 (`Ctrl+Z` vs `Ctrl+Shift+Z`)
+
+`matchesShortcut`은 영문자·숫자·이름 있는 키에서 예상치 못한 `Shift`를 거부합니다(`Ctrl+Shift+Z`가 `Ctrl+Z`와 일치하거나 `Shift+V`가 `v`와 일치하지 않습니다). `"?"`, `"+"` 같은 Shift 구두점은 정상적으로 일치하며, IME 조합(`isComposing`, `key === "Process"`, `keyCode === 229`)은 자동으로 무시됩니다.
+
+```ts
+bindShortcuts(window, [
+  { shortcut: "Ctrl+Z", onPress: () => void history.undo() },
+  { shortcut: "Ctrl+Shift+Z", onPress: () => void history.redo() },
+]);
+```
+
+### `RollbackFailureError` 처리
+
+`HistoryManager` 내부의 undo/redo 복구 단계가 실패하면 `RollbackFailureError`(`code === "ROLLBACK_FAILURE"`)로 reject되고 `savedCursor`가 `null`이 됩니다. 다시 `markSaved()`를 호출하기 전에 원본 상태와 문서를 동기화하세요.
+
+```ts
+import { RollbackFailureError } from "editor-command-core";
+
+try {
+  await history.transaction("Batch edit", async (tx) => {
+    await tx.execute(cmd);
+  });
+} catch (error) {
+  if (error instanceof RollbackFailureError) {
+    console.error("복구 실패; 문서가 히스토리와 어긋났을 수 있습니다:", error.errors);
+  }
+}
+```
+
+### `maxEventLog: 0`으로 큐 이벤트 스트리밍
+
+`queue.onEvent(...)`로 이벤트를 외부 로거/텔레메트리에 직접 전송하고 스냅샷의 `recentEvents` 메모리를 유지하고 싶지 않다면 `maxEventLog: 0`을 설정하세요.
+
+### 동적 `ToolsetManager` 가드
+
+생성 시 `initial.onEnter`가 `canActivate`보다 먼저 실행되므로 공유 컨텍스트는 `onEnter`에서 초기화해도 됩니다. 이후 외부 `context`가 바뀌면 `toolset.refresh()`를 호출해 `availableTools`를 갱신하세요.
+
 ## 다음 문서
 
 - [프레임워크](./frameworks.ko.md)

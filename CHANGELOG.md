@@ -8,6 +8,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-28
+
+### Fixed
+
+- **PriorityCommandQueue**: Restored `appendEvent()` + `store.invalidate()` + `emitEvent()` for all 6 command statuses (including `maxEventLog: 0`), restored `eventListeners.clear()` in `dispose()`, and honored `notify` in `abortEntry()` so `clearPending()` notifies once under `batchNotifications: false`.
+- **HistoryManager**:
+  - Drained remaining `pendingEvictions` in `dispose()` with reason `"dispose"` and removed duplicate depth eviction in `commit()` so every evicted entry runs exactly once.
+  - Extracted top-level `bindDispose(command)` and pushed onto the existing `disposables` array in `merge()` (O(1) amortized, avoiding retained merge closures).
+  - Routed `clear()` entries through `pendingEvictions` (skipping the `"clear"` event on re-entrant `dispose()`), stopped rollback `undo()` and called `discardInFlight()` on remaining commands if `dispose()` fires mid-rollback, and rejected non-finite `command.timestamp` with `RangeError`.
+- **Shortcuts & ToolsetManager**:
+  - Guarded empty shortcuts in `matchesShortcut()`, rejected unexpected `Shift` on alphanumeric/named keys (preserving shifted punctuation), ignored CJK IME `Process` / `keyCode === 229` events, and guarded `event.composedPath?.()[0] ?? event.target`.
+  - Ran `initial.onEnter` before materializing the initial `ToolsetManager` snapshot so `canActivate` runs once after context initialization, and snapshotted `config.transitions` into an immutable `Map<TToolId, ReadonlySet<TToolId>>`.
+- **StoreEmitter**: Added a `flushing` guard and iterative `while (this.pending && !this.disposed)` loop in `flush()` to prevent recursive/duplicate notifications under `batchNotifications: false`.
+
+### Docs & Tests
+
+- Updated `README.md` and `README.ko.md` (`IndexedBinaryHeap`, lazy queue + history `StoreEmitter`, `onEvict` and `HistoryCommand.dispose`).
+- Added symmetric Troubleshooting & Recipes sections to `docs/guide.md` and `docs/guide.ko.md`.
+- Added 14 Round 1 regression tests in `tests/arch-round1-regressions.test.ts` (168/168 passing).
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed

@@ -57,12 +57,15 @@ export function parseShortcut(value: string): ParsedShortcut {
 }
 
 export function matchesShortcut(event: KeyboardEvent, shortcut: ParsedShortcut): boolean {
+  if (!shortcut.key) return false;
   // A standalone modifier shortcut always carries its own flag, so ignore that one.
   const own = shortcut.key;
   if ((own !== "control" && event.ctrlKey !== shortcut.ctrl) ||
       (own !== "meta" && event.metaKey !== shortcut.meta) ||
       (own !== "alt" && event.altKey !== shortcut.alt) ||
-      (shortcut.shift && !event.shiftKey)) return false;
+      (shortcut.shift && !event.shiftKey) ||
+      (!shortcut.shift && own !== "shift" && event.shiftKey &&
+        (/^[a-z0-9]$/.test(shortcut.key) || shortcut.key.length > 1))) return false;
   const key = (event.key ?? "").toLowerCase();
   const code = (event.code ?? "").toLowerCase();
   if (shortcut.key === "space") return code === "space" || key === " ";
@@ -130,7 +133,7 @@ export function bindShortcuts(
   const keydown = (raw: Event) => {
     const event = raw as KeyboardEvent;
     const physical = event.code || (event.key ?? "").toLowerCase();
-    const origin = event.composedPath()[0] ?? event.target;
+    const origin = event.composedPath?.()[0] ?? event.target;
     const isSpace = event.code === "Space" || event.key === " ";
     const editable = isEditableTarget(origin);
     const stale = held.get(physical);
@@ -143,7 +146,8 @@ export function bindShortcuts(
       endHold(stale);
       if (!active) return;
     }
-    if (event.repeat || event.isComposing || event.defaultPrevented || editable ||
+    if (event.repeat || event.isComposing || event.key === "Process" || event.keyCode === 229 ||
+        event.defaultPrevented || editable ||
         (isSpace && isSpaceControlTarget(origin))) return;
     const match = bound.find((entry) => matchesShortcut(event, entry.shortcut));
     if (!match) return;

@@ -395,6 +395,45 @@ Every manager has `dispose()` and implements `Symbol.dispose`.
 | `ToolsetManager` | Unbinds shortcuts and drops listeners. |
 | `EditorCore` | Disposes toolset, queue and history in order; collected errors are rethrown (`AggregateError` if several). |
 
+## Troubleshooting & Recipes
+
+### Shortcut conflicts (`Ctrl+Z` vs `Ctrl+Shift+Z`)
+
+`matchesShortcut` rejects unexpected `Shift` for alphanumeric and named keys (e.g. `Ctrl+Shift+Z` will not match `Ctrl+Z`, and `Shift+V` will not match `v`). Shifted punctuation such as `"?"` or `"+"` still matches normally, and IME composition (`isComposing`, `key === "Process"`, or `keyCode === 229`) is ignored automatically.
+
+```ts
+bindShortcuts(window, [
+  { shortcut: "Ctrl+Z", onPress: () => void history.undo() },
+  { shortcut: "Ctrl+Shift+Z", onPress: () => void history.redo() },
+]);
+```
+
+### Handling `RollbackFailureError`
+
+When an undo/redo recovery step throws inside `HistoryManager`, the promise rejects with `RollbackFailureError` (`code === "ROLLBACK_FAILURE"`) and sets `savedCursor` to `null`. Reload or resync document state from your source of truth before calling `markSaved()` again.
+
+```ts
+import { RollbackFailureError } from "editor-command-core";
+
+try {
+  await history.transaction("Batch edit", async (tx) => {
+    await tx.execute(cmd);
+  });
+} catch (error) {
+  if (error instanceof RollbackFailureError) {
+    console.error("Recovery failed; document may be out of sync:", error.errors);
+  }
+}
+```
+
+### Queue event telemetry with `maxEventLog: 0`
+
+Set `maxEventLog: 0` when you stream events externally via `queue.onEvent(...)` and do not need snapshots to retain `recentEvents` in memory.
+
+### Dynamic `ToolsetManager` guards
+
+`canActivate` runs after `initial.onEnter` during construction, so initialize shared context inside `onEnter`. Whenever external `context` changes later, call `toolset.refresh()` so `availableTools` updates.
+
 ## Next
 
 - [Frameworks](./frameworks.md)

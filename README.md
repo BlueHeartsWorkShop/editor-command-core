@@ -16,7 +16,7 @@ A zero-dependency TypeScript core for building editors: a priority async command
 
 | Module | What it does |
 | --- | --- |
-| `PriorityCommandQueue` (on `BinaryHeap`) | Runs async commands by priority with a concurrency limit, key-based coalescing, `AbortSignal` cancellation, pause/resume and an event log. |
+| `PriorityCommandQueue` (on `IndexedBinaryHeap`) | Runs async commands by priority with a concurrency limit, key-based coalescing, `AbortSignal` cancellation, pause/resume and an event log. |
 | `HistoryManager` | Serialized undo/redo with atomic transactions (automatic rollback), time-windowed merging and a saved-state marker. |
 | `ToolsetManager` | A lightweight PDA/FSM: one base tool plus a stack of temporary tools, with press and hold keyboard shortcuts. |
 
@@ -26,7 +26,7 @@ All three expose `subscribe()` and `getSnapshot()`, so they work as external sto
 
 - **`EditorCore` / `createEditorCore`**: one optional facade over the queue, history and toolset, with `executeQueued`, `transactionQueued` and a single `dispose()`.
 - **`IndexedBinaryHeap` + ring buffer**: the queue keeps pending commands in a keyed heap (O(1) lookup, O(log n) update/removal) and its event log in an O(1) ring buffer.
-- **Lazy `StoreEmitter`** (`{ lazy: true }`): the queue rebuilds snapshots only when read or delivered to a listener.
+- **Lazy `StoreEmitter`** (`{ lazy: true }`): both queue and history rebuild snapshots only when read or delivered to a listener.
 - **Standalone shortcuts**: `bindShortcuts`, `parseShortcut`, `matchesShortcut` and target helpers work without a toolset.
 - **Typed `onEvent` hooks** on `PriorityCommandQueue`, `HistoryManager` and `ToolsetManager`.
 - **Resource lifecycle**: `HistoryCommand.dispose`, `HistoryManagerOptions.onEvict` and an exported `RollbackFailureError`.
@@ -216,11 +216,11 @@ Priorities (lower runs first): `CRITICAL` 0, `HIGH` 10, `NORMAL` 20, `LOW` 30, `
 
 ### `HistoryManager`
 
-Options: `maxDepth` (Infinity), `mergeWindowMs` (500).
+Options: `maxDepth` (Infinity), `mergeWindowMs` (500), `onEvict`.
 
 | Member | Description |
 | --- | --- |
-| `execute(command)` | Runs and records `{ label, execute, undo, redo?, mergeKey?, mergeWith? }`. |
+| `execute(command)` | Runs and records `{ label, execute, undo, redo?, mergeKey?, mergeWith?, dispose? }`. |
 | `undo()` / `redo()` | Returns a promise; operations are serialized. |
 | `transaction(label, fn)` | Records `tx.execute` calls as one entry; supports nested `tx.transaction`. |
 | `markSaved()` | Marks the current state as saved (`isDirty` becomes false). |

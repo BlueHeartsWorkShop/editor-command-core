@@ -250,16 +250,16 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
     if (this.disposed) return;
     this.disposed = true;
     const errors: unknown[] = [];
+    const running = [...this.running];
+    this.running.clear();
     this.clearPending(errors);
-    for (const entry of this.running) {
+    for (const entry of running) {
       try {
         this.abortEntry(entry);
       } catch (error) {
         errors.push(error);
       }
     }
-    // Aborted commands may never settle, so stop tracking them.
-    this.running.clear();
     this.eventListeners.clear();
     this.store.invalidate();
     this.store.flush();

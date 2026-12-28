@@ -104,6 +104,10 @@ function bindUndo(command: HistoryCommand): HistoryCommand["undo"] {
   return () => command.undo();
 }
 
+function bindDispose(command: HistoryCommand): () => void {
+  return () => command.dispose!();
+}
+
 function flatMerge(
   next: HistoryCommand,
   undo: HistoryCommand["undo"],
@@ -196,6 +200,7 @@ export class HistoryManager implements DisposableStore<HistorySnapshot> {
   /** True only while a transaction callback or one of its commands runs synchronously. */
   private inTransactionCallback = false;
   private disposed = false;
+  private pendingEvictions: { entry: HistoryEntry; reason: HistoryEvictReason }[] = [];
   private pendingDeferredEvict: HistoryEntry | null = null;
   private cursor = 0;
   private savedCursor: number | null = 0;
@@ -240,6 +245,9 @@ export class HistoryManager implements DisposableStore<HistorySnapshot> {
   }
 
   execute(command: HistoryCommand): Promise<void> {
+    if (command.timestamp !== undefined && !Number.isFinite(command.timestamp)) {
+      throw new RangeError("command.timestamp must be finite.");
+    }
     const timestamp = command.timestamp ?? Date.now();
     return this.serialize(async () => {
       await command.execute();
@@ -400,9 +408,17 @@ export class HistoryManager implements DisposableStore<HistorySnapshot> {
       this.undoStack.length = 0;
       this.redoStack.length = 0;
       if (this.savedCursor !== this.cursor) this.savedCursor = null;
+      for (const entry of evicted) {
+        this.pendingEvictions.push({ entry, reason: "clear" });
+      }
       this.store.invalidate();
-      for (const entry of evicted) this.evict(entry, "clear");
-      this.emitEvent({ type: "clear", timestamp: Date.now() });
+      while (!this.disposed && this.pendingEvictions.length > 0) {
+        const next = this.pendingEvictions.shift()!;
+        this.evict(next.entry, next.reason);
+      }
+      if (!this.disposed) {
+        this.emitEvent({ type: "clear", timestamp: Date.now() });
+      }
     };
     if (this.pendingOperations > 0) return this.serialize(clearStacks);
     clearStacks();
@@ -418,6 +434,10 @@ export class HistoryManager implements DisposableStore<HistorySnapshot> {
     this.redoStack.length = 0;
     this.store.invalidate();
     for (const entry of evicted) this.evict(entry, "dispose");
+    while (this.pendingEvictions.length > 0) {
+      const next = this.pendingEvictions.shift()!;
+      this.evict(next.entry, "dispose");
+    }
     // Flush a maxDepth 0 eviction whose execute/commit listener disposed us.
     const pending = this.pendingDeferredEvict;
     this.pendingDeferredEvict = null;
@@ -506,43 +526,44 @@ export class HistoryManager implements DisposableStore<HistorySnapshot> {
         !this.undoStack.some((entry) => entry.after === this.savedCursor)) {
       this.savedCursor = null;
     }
-    this.store.invalidate();
+    // Push discarded redo entries into pendingEvictions with reason "branch"
+    for (const entry of discardedRedo) {
+      this.pendingEvictions.push({ entry, reason: "branch" });
+    }
     if (evicted) {
       // Track before branch eviction runs so a re-entrant dispose() flushes it once with "dispose".
-      this.pendingDeferredEvict = evicted;
-    }
-    for (let i = 0; i < discardedRedo.length; i++) {
-      const entry = discardedRedo[i]!;
-      if (this.disposed) {
-        this.discardInFlight(entry.command);
-        continue;
+      if (this.maxDepth === 0) {
+        this.pendingDeferredEvict = evicted;
+      } else {
+        this.pendingEvictions.push({ entry: evicted, reason: "depth" });
       }
-      this.evict(entry, "branch");
+    }
+    this.store.invalidate();
+    // Drain pendingEvictions
+    while (!this.disposed && this.pendingEvictions.length > 0) {
+      const next = this.pendingEvictions.shift()!;
+      this.evict(next.entry, next.reason);
     }
     if (this.disposed) {
       return { disposed: true };
     }
-    if (evicted) {
+    if (evicted && this.maxDepth === 0) {
       // With maxDepth 0 the entry is evicted at once, so let the caller emit its
       // execute/commit event first and run the eviction right after.
-      if (this.maxDepth === 0) {
-        return {
-          meta,
-          merged: canMerge,
-          deferredEvict: () => {
-            const pending = this.pendingDeferredEvict;
-            this.pendingDeferredEvict = null;
-            if (!pending) return;
-            if (this.disposed) {
-              this.discardInFlight(pending.command);
-            } else {
-              this.evict(pending, "depth");
-            }
-          },
-        };
-      }
-      this.pendingDeferredEvict = null;
-      this.evict(evicted, "depth");
+      return {
+        meta,
+        merged: canMerge,
+        deferredEvict: () => {
+          const pending = this.pendingDeferredEvict;
+          this.pendingDeferredEvict = null;
+          if (!pending) return;
+          if (this.disposed) {
+            this.discardInFlight(pending.command);
+          } else {
+            this.evict(pending, "depth");
+          }
+        },
+      };
     }
     return { meta, merged: canMerge };
   }
@@ -550,11 +571,13 @@ export class HistoryManager implements DisposableStore<HistorySnapshot> {
   private merge(previous: HistoryCommand, next: HistoryCommand): HistoryCommand {
     if (previous.mergeWith) return previous.mergeWith(next);
     const undo = this.mergedUndo.get(previous) ?? bindUndo(previous);
-    const prevDisposables = this.mergedDisposables.get(previous) ??
-      (previous.dispose ? [() => previous.dispose!()] : []);
-    const disposables = next.dispose
-      ? [...prevDisposables, () => next.dispose!()]
-      : prevDisposables;
+    let disposables = this.mergedDisposables.get(previous);
+    if (!disposables) {
+      disposables = previous.dispose ? [bindDispose(previous)] : [];
+    }
+    if (next.dispose) {
+      disposables.push(bindDispose(next));
+    }
     const merged = flatMerge(next, undo, disposables);
     this.mergedUndo.set(merged, undo);
     if (disposables.length > 0) this.mergedDisposables.set(merged, disposables);
@@ -711,11 +734,25 @@ export class HistoryManager implements DisposableStore<HistorySnapshot> {
         throw new DisposedExit();
       }
       const rollbackErrors: unknown[] = [];
-      for (const command of commands.reverse()) {
+      const remaining = commands.reverse();
+      for (let i = 0; i < remaining.length; i++) {
+        if (this.disposed) {
+          for (let j = i; j < remaining.length; j++) {
+            this.discardInFlight(remaining[j]!);
+          }
+          throw new DisposedExit();
+        }
+        const command = remaining[i]!;
         try {
           await command.undo();
         } catch (rollbackError) {
           rollbackErrors.push(rollbackError);
+        }
+        if (this.disposed) {
+          for (let j = i + 1; j < remaining.length; j++) {
+            this.discardInFlight(remaining[j]!);
+          }
+          throw new DisposedExit();
         }
       }
       const nestedFailure = failures.find((failure) => failure instanceof RollbackFailureError);

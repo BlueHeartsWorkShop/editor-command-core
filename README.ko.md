@@ -16,7 +16,7 @@
 
 | 모듈 | 역할 |
 | --- | --- |
-| `PriorityCommandQueue` (`BinaryHeap` 기반) | 동시 실행 수를 제한하며 비동기 커맨드를 우선순위대로 실행합니다. 키 기반 병합(coalescing), `AbortSignal` 취소, pause/resume, 이벤트 로그를 지원합니다. |
+| `PriorityCommandQueue` (`IndexedBinaryHeap` 기반) | 동시 실행 수를 제한하며 비동기 커맨드를 우선순위대로 실행합니다. 키 기반 병합(coalescing), `AbortSignal` 취소, pause/resume, 이벤트 로그를 지원합니다. |
 | `HistoryManager` | 직렬화된 undo/redo, 원자적 트랜잭션(자동 롤백), 시간 창 기반 병합, 저장 지점 표시를 제공합니다. |
 | `ToolsetManager` | 경량 PDA/FSM입니다. 기본 도구 하나와 임시 도구 스택, 누름·홀드 단축키를 관리합니다. |
 
@@ -26,7 +26,7 @@
 
 - **`EditorCore` / `createEditorCore`**: 큐, 히스토리, 도구 모음을 묶는 선택적 퍼사드. `executeQueued`, `transactionQueued`, 단일 `dispose()`를 제공합니다.
 - **`IndexedBinaryHeap` + 링 버퍼**: 큐가 대기 커맨드를 키 기반 힙(조회 O(1), 갱신·삭제 O(log n))에, 이벤트 로그를 O(1) 링 버퍼에 보관합니다.
-- **lazy `StoreEmitter`** (`{ lazy: true }`): 큐는 스냅샷을 읽거나 리스너에 전달할 때만 다시 만듭니다.
+- **lazy `StoreEmitter`** (`{ lazy: true }`): 큐와 히스토리 모두 스냅샷을 읽거나 리스너에 전달할 때만 다시 만듭니다.
 - **독립 단축키**: `bindShortcuts`, `parseShortcut`, `matchesShortcut`과 대상 헬퍼를 도구 모음 없이 사용할 수 있습니다.
 - **타입 있는 `onEvent` 훅**: `PriorityCommandQueue`, `HistoryManager`, `ToolsetManager`.
 - **자원 생명주기**: `HistoryCommand.dispose`, `HistoryManagerOptions.onEvict`, export 된 `RollbackFailureError`.
@@ -216,11 +216,11 @@ const snapshot = useHistory(history);
 
 ### `HistoryManager`
 
-옵션: `maxDepth`(Infinity), `mergeWindowMs`(500).
+옵션: `maxDepth`(Infinity), `mergeWindowMs`(500), `onEvict`.
 
 | 멤버 | 설명 |
 | --- | --- |
-| `execute(command)` | `{ label, execute, undo, redo?, mergeKey?, mergeWith? }`를 실행하고 기록합니다. |
+| `execute(command)` | `{ label, execute, undo, redo?, mergeKey?, mergeWith?, dispose? }`를 실행하고 기록합니다. |
 | `undo()` / `redo()` | Promise를 반환하며 작업은 직렬화됩니다. |
 | `transaction(label, fn)` | `tx.execute` 호출들을 항목 하나로 기록합니다. 중첩 `tx.transaction`을 지원합니다. |
 | `markSaved()` | 현재 상태를 저장된 상태로 표시합니다(`isDirty`가 false). |

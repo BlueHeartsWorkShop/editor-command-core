@@ -52,6 +52,7 @@ export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
   private hasNotified = false;
   private pending = false;
   private scheduled = false;
+  private flushing = false;
   private disposed = false;
 
   constructor(
@@ -103,22 +104,29 @@ export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
   }
 
   flush(): void {
-    if (!this.pending) return;
-    this.pending = false;
-    if (this.listeners.size === 0) return;
-    if (this.lazy) {
-      const current = this.getSnapshot();
-      if (this.hasNotified && Object.is(current, this.lastNotified)) return;
-      this.lastNotified = current;
-      this.hasNotified = true;
-    }
-    for (const listener of [...this.listeners]) {
-      if (!this.listeners.has(listener)) continue;
-      try {
-        listener();
-      } catch (error) {
-        reportAsyncError(error);
+    if (this.flushing) return;
+    this.flushing = true;
+    try {
+      while (this.pending && !this.disposed) {
+        this.pending = false;
+        if (this.listeners.size === 0) return;
+        if (this.lazy) {
+          const current = this.getSnapshot();
+          if (this.hasNotified && Object.is(current, this.lastNotified)) continue;
+          this.lastNotified = current;
+          this.hasNotified = true;
+        }
+        for (const listener of [...this.listeners]) {
+          if (!this.listeners.has(listener)) continue;
+          try {
+            listener();
+          } catch (error) {
+            reportAsyncError(error);
+          }
+        }
       }
+    } finally {
+      this.flushing = false;
     }
   }
 

@@ -93,7 +93,7 @@ function throwCollected(errors: unknown[]): void {
 export class ToolsetManager<TToolId extends string, TContext = unknown>
   implements DisposableStore<ToolsetSnapshot<TToolId>> {
   private readonly tools = new Map<TToolId, ToolDefinition<TToolId, TContext>>();
-  private readonly transitions?: Partial<Record<TToolId, readonly TToolId[]>>;
+  private readonly transitions?: ReadonlyMap<TToolId, ReadonlySet<TToolId>>;
   private readonly context: TContext;
   private readonly stack: Frame<TToolId>[] = [];
   private readonly bindings = new Set<Unsubscribe>();
@@ -110,9 +110,18 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
     }
     const initial = this.tools.get(config.initialTool);
     if (!initial) throw new Error(`Unknown initial tool "${config.initialTool}".`);
-    this.transitions = config.transitions;
+    if (config.transitions) {
+      const map = new Map<TToolId, ReadonlySet<TToolId>>();
+      for (const [key, targets] of Object.entries(config.transitions) as [TToolId, readonly TToolId[] | undefined][]) {
+        if (targets) map.set(key, new Set(targets));
+      }
+      this.transitions = map;
+    }
     this.context = config.context;
     this.baseTool = initial.id;
+    this.run(() => {
+      initial.onEnter?.(this.context, { from: null, to: initial.id, isTemporary: false });
+    });
     this.store = new StoreEmitter<ToolsetSnapshot<TToolId>>(() => ({
       activeTool: this.activeTool,
       baseTool: this.baseTool,
@@ -134,10 +143,6 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
         })(),
       ),
     }));
-    this.run(() => {
-      initial.onEnter?.(this.context, { from: null, to: initial.id, isTemporary: false });
-    });
-    this.store.invalidate();
   }
 
   getSnapshot = (): ToolsetSnapshot<TToolId> => this.store.getSnapshot();
@@ -166,13 +171,9 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
   private checkTransition(toolId: TToolId): boolean {
     const tool = this.tools.get(toolId);
     if (this.disposed || !tool) return false;
-    // `hasOwn` keeps IDs such as "toString" from reading Object.prototype.
-    let allowed: readonly TToolId[] | undefined;
-    if (this.transitions && Object.hasOwn(this.transitions, this.baseTool)) {
-      allowed = this.transitions[this.baseTool];
-    }
+    const allowed = this.transitions?.get(this.baseTool);
     // Returning to the base tool from a temporary one is not a base transition.
-    if (toolId !== this.baseTool && allowed && !allowed.includes(toolId)) return false;
+    if (toolId !== this.baseTool && allowed && !allowed.has(toolId)) return false;
     return this.run(() => tool.canActivate?.(this.context, this.activeTool) ?? true);
   }
 
@@ -335,7 +336,7 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
     const keydown = (raw: Event) => {
       const event = raw as KeyboardEvent;
       const physical = event.code || (event.key ?? "").toLowerCase();
-      const origin = event.composedPath()[0] ?? event.target;
+      const origin = event.composedPath?.()[0] ?? event.target;
       const isSpace = event.code === "Space" || event.key === " ";
       const editable = isEditableTarget(origin);
       const stale = held.get(physical);
@@ -354,7 +355,8 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
         }
         if (!this.bindings.has(unbind)) return;
       }
-      if (event.repeat || event.isComposing || event.defaultPrevented || editable ||
+      if (event.repeat || event.isComposing || event.key === "Process" || event.keyCode === 229 ||
+          event.defaultPrevented || editable ||
           (isSpace && isSpaceControlTarget(origin))) return;
       const match = bound.find((binding) => matchesShortcut(event, binding.shortcut));
       if (!match) return;
