@@ -18,6 +18,11 @@
 | 임시 도구 스택 (PDA/FSM) | 내장 (`pushTemporary`/`popTemporary`) | 없음 | 없음 | 없음 | 범용 스테이트차트 (도구 스택 미내장) | 내장 (`tldraw` 등 캔버스 에디터) |
 | 누름·홀드 단축키 바인딩 | 내장 (`Space` 홀드, IME/입력 필드/데드 키 가드) | 없음 | 없음 | 없음 | 없음 | 내장 |
 | UI 프레임워크 어댑터 | 선택적 React, Vue 3, Svelte 어댑터 | 없음 | Zustand / Redux 바인딩 | 없음 | 공식 React, Vue, Svelte 패키지 | 주로 React 또는 DOM 특화 |
+| 통합 퍼사드 | `EditorCore` / `createEditorCore` (큐 + 히스토리 + 도구 모음, 큐 경유 히스토리 작업, 단일 `dispose()`) | 없음 | 없음 | 없음 | 없음 | 에디터 인스턴스에 내장 |
+| 큐 내부 구조 | `IndexedBinaryHeap`(조회 O(1), 키 기반 갱신·삭제 O(log n)), O(1) 링 버퍼 이벤트 로그 | — | — | — | — | — |
+| 스냅샷·구독 | 큐 lazy 스냅샷, React/Vue/Svelte `selector` + `isEqual` | 이벤트 에미터 | Zustand / Redux selector 활용 | 없음 | 액터 구독 | 프레임워크별 |
+| 타입 있는 생명주기 이벤트 | 큐·히스토리·도구 모음의 `onEvent` | 이벤트 에미터 | 없음 | 없음 | Inspection API | 도메인별 |
+| 자원 퇴출 | `command.dispose`, `onEvict` (`depth` / `branch` / `clear` / `dispose`) | 없음 | 깊이 제한만 | 없음 | 없음 | 도메인별 |
 
 ## 비동기 큐 (`p-queue`)
 
@@ -67,6 +72,7 @@
 - **독립적인 3개 모듈**(`PriorityCommandQueue`, `HistoryManager`, `ToolsetManager`)이 작은 `subscribe`/`getSnapshot` 스토어 계층만 공유하므로 셋 다 쓰거나 필요한 하나만 골라 쓸 수 있습니다.
 - **선택적 React, Vue 3, Svelte 어댑터**와 SSR 안전 구독, `Symbol.dispose`(`using`) 지원.
 - **렌더링·상태 방식 무관**: Canvas2D, SVG, WebGL, WebGPU, DOM, WASM/Worker 엔진 어디에나 붙일 수 있습니다.
+- **v0.2.0 아키텍처**: 선택적 `EditorCore` 퍼사드, 키 기반 갱신이 O(log n)인 인덱스 힙, O(1) 링 버퍼 이벤트 로그, lazy 큐 스냅샷, `selector`/`isEqual` 구독, 자원 정리를 위한 `onEvict`/`command.dispose`.
 
 ## 트레이드오프
 

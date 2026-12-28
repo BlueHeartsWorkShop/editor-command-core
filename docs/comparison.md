@@ -18,6 +18,11 @@
 | Temporary tool stack (PDA/FSM) | Built-in (`pushTemporary`/`popTemporary`) | No | No | No | General statecharts (no built-in tool stack) | Built-in (for canvas editors like `tldraw`) |
 | Press & hold keyboard shortcuts | Built-in (`Space` hold, IME/editable/dead-key guards) | No | No | No | No | Built-in |
 | UI framework bindings | Optional React, Vue 3, Svelte adapters | None | Zustand / Redux bindings | None | Official React, Vue, Svelte packages | Usually React or DOM-specific |
+| Unified facade | `EditorCore` / `createEditorCore` (queue + history + toolset, queued history ops, one `dispose()`) | No | No | No | No | Built into the editor instance |
+| Queue internals | `IndexedBinaryHeap` (O(1) lookup, O(log n) keyed update/removal), O(1) ring-buffer event log | — | — | — | — | — |
+| Snapshots & subscriptions | Lazy queue snapshots; React/Vue/Svelte `selector` + `isEqual` | Event emitter | Via Zustand / Redux selectors | None | Actor subscriptions | Framework-specific |
+| Typed lifecycle events | `onEvent` on queue, history and toolset | Event emitter | No | No | Inspection API | Domain-specific |
+| Resource eviction | `command.dispose`, `onEvict` (`depth` / `branch` / `clear` / `dispose`) | No | Depth limit only | No | No | Domain-specific |
 
 ## Async queues (`p-queue`)
 
@@ -67,6 +72,7 @@ Composing separate libraries gives you independent upgrades and full flexibility
 - **Three independent modules** (`PriorityCommandQueue`, `HistoryManager`, `ToolsetManager`) that share only a tiny `subscribe`/`getSnapshot` store layer — use all three or just one.
 - **Optional React, Vue 3, and Svelte adapters** with SSR-safe subscriptions and `Symbol.dispose` (`using`) support.
 - **Rendering- and state-agnostic**: pairs cleanly with Canvas2D, SVG, WebGL, WebGPU, DOM, or external WASM/worker engines.
+- **v0.2.0 architecture**: an optional `EditorCore` facade, an indexed heap with O(log n) keyed updates, an O(1) ring-buffer event log, lazy queue snapshots, `selector`/`isEqual` subscriptions and `onEvict`/`command.dispose` for resource cleanup.
 
 ## Trade-offs
 

@@ -86,6 +86,82 @@ const toolsetState = useToolset(toolset);
 
 큐에는 `createCommandQueueStore(queue)`를 사용하고, 다른 `ExternalStore`는 `toSvelteStore(store)`로 변환합니다.
 
+## selector와 사용자 정의 `isEqual` (v0.2.0)
+
+모든 훅·컴포저블·스토어 팩토리는 선택적 `selector`와 `isEqual`(기본값 `Object.is`)을 받습니다: `useExternalStore`, `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStoreWithStop`(Vue), `toSvelteStore`, `createCommandQueueStore`, `createHistoryStore`, `createToolsetStore`. 결과는 `isEqual`이 변경을 보고할 때만 다시 발행되므로, 필드 하나만 읽는 컴포넌트가 무관한 갱신에 깨어나지 않습니다. `SnapshotSelector<TSnapshot, TSelected>`와 `EqualityFn<T>` 타입은 각 어댑터 진입점에서 export 됩니다.
+
+### React
+
+```tsx
+import { useCallback } from "react";
+import type { CommandQueueSnapshot, HistorySnapshot } from "editor-command-core";
+import { useCommandQueue, useHistory } from "editor-command-core/react";
+import { history, queue } from "./editor";
+
+// Module-level selector: a stable reference.
+const selectCanUndo = (s: HistorySnapshot) => s.canUndo;
+
+const shallowEqual = (a: { pending: number; running: number }, b: { pending: number; running: number }) =>
+  a.pending === b.pending && a.running === b.running;
+
+export function Toolbar() {
+  const canUndo = useHistory(history, selectCanUndo); // re-renders only when canUndo changes
+
+  // Inline selectors must be memoized; a new reference invalidates the cache.
+  const select = useCallback(
+    (s: CommandQueueSnapshot) => ({ pending: s.pendingCount, running: s.runningCount }),
+    [],
+  );
+  const { pending, running } = useCommandQueue(queue, select, shallowEqual);
+
+  return <button disabled={!canUndo}>Undo ({pending} pending, {running} running)</button>;
+}
+```
+
+**selector 안정성.** React 어댑터는 선택된 값을 `(store, snapshot, selector)` 기준으로 캐시합니다. selector 참조가 바뀌면 다음 읽기에서 다시 실행되므로, selector는 모듈 수준에 정의하거나 `useCallback`으로 감싸세요. selector가 매번 새 객체나 배열을 반환한다면 위처럼 `isEqual`을 넘겨야 합니다. 없으면 `Object.is`가 매번 새 값으로 판단해 스토어가 바뀔 때마다 컴포넌트가 다시 렌더링됩니다.
+
+### Vue 3
+
+```vue
+<script setup lang="ts">
+import { useCommandQueue, useHistory } from "editor-command-core/vue";
+import { history, queue } from "./editor";
+
+const canUndo = useHistory(history, (s) => s.canUndo);   // Readonly<ShallowRef<boolean>>
+const counts = useCommandQueue(
+  queue,
+  (s) => ({ pending: s.pendingCount, running: s.runningCount }),
+  (a, b) => a.pending === b.pending && a.running === b.running,
+);
+</script>
+
+<template>
+  <button :disabled="!canUndo">Undo ({{ counts.pending }} pending)</button>
+</template>
+```
+
+selector는 알림마다 실행되고, `isEqual(이전, 다음)`이 `false`일 때만 ref에 할당합니다. 스코프 규칙은 기존과 같습니다.
+
+### Svelte
+
+```svelte
+<script lang="ts">
+  import { createCommandQueueStore, createHistoryStore } from "editor-command-core/svelte";
+  import { history, queue } from "./editor";
+
+  const canUndo = createHistoryStore(history, (s) => s.canUndo);
+  const counts = createCommandQueueStore(
+    queue,
+    (s) => ({ pending: s.pendingCount, running: s.runningCount }),
+    (a, b) => a.pending === b.pending && a.running === b.running,
+  );
+</script>
+
+<button disabled={!$canUndo}>Undo ({$counts.pending} pending)</button>
+```
+
+스토어는 `isEqual(이전, 다음)`이 `false`일 때만 구독자를 호출하며, 새 구독자는 현재 선택된 값을 즉시 받습니다.
+
 ## 그 밖의 프레임워크
 
 모든 매니저는 `ExternalStore`를 구현합니다.

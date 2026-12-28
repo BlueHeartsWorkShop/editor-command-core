@@ -8,6 +8,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
+### Added
+
+- `EditorCore` facade and `createEditorCore()` (with `EditorCoreConfig` and `QueuedHistoryOptions`) composing `PriorityCommandQueue`, `HistoryManager` and `ToolsetManager`, with `executeQueued()`, `transactionQueued()` and a single `dispose()`.
+- `IndexedBinaryHeap<TKey, TValue>` with O(1) `has`/`get`/`peek` and O(log n) `set`/`delete`/`pop`.
+- Standalone shortcut engine: `bindShortcuts`, `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget`, `getOwnerWindow`, and the `ParsedShortcut` / `ShortcutBinding` types.
+- `StoreEmitterOptions` (`batchNotifications`, `lazy`); `StoreEmitter` now accepts `boolean | StoreEmitterOptions`.
+- Typed `onEvent(listener)` hooks on `PriorityCommandQueue` (`CommandEventListener`), `HistoryManager` (`HistoryEvent`, `HistoryEventListener`) and `ToolsetManager` (`ToolsetEvent`, `ToolsetEventListener`).
+- `HistoryCommand.dispose()`, `HistoryManagerOptions.onEvict` and the `HistoryEvictReason` type (`"depth"`, `"branch"`, `"clear"`, `"dispose"`).
+- Exported `RollbackFailureError` (`code: "ROLLBACK_FAILURE"`).
+- Optional `selector` and `isEqual` arguments, plus `SnapshotSelector` and `EqualityFn` types, on the React, Vue and Svelte adapters (`useExternalStore`, `useExternalStoreWithStop`, `useCommandQueue`, `useHistory`, `useToolset`, `toSvelteStore`, `createCommandQueueStore`, `createHistoryStore`, `createToolsetStore`).
+
+### Changed
+
+- `PriorityCommandQueue` keeps pending commands in an `IndexedBinaryHeap`, so coalescing and cancellation no longer scan the queue, and keeps its event log in a fixed-size O(1) ring buffer.
+- `PriorityCommandQueue` uses a lazy `StoreEmitter`: snapshots are rebuilt on `getSnapshot()` or when a notification reaches a listener.
+- `ToolsetManager.bindShortcuts` delegates to the shared shortcut engine.
+- `ToolsetManager` refreshes its snapshot after every `activate`, `pushTemporary` and `popTemporary`, not only after hook errors.
+- Updated the README, CHANGELOG, guide, API reference, architecture, frameworks, comparison and index pages (English and Korean) for v0.2.0.
+
+### Fixed
+
+- Lifecycle and re-entrancy hardening: disposing a `HistoryManager` during an in-flight `execute`, `undo`, `redo`, `transaction` or `mergeWith()` discards pending commands exactly once (`command.dispose`, `onEvict` with `"dispose"`), emits no events after disposal, and leaves `savedCursor` untouched.
+- Errors from `command.dispose`, `onEvict` and `onEvent` listeners are reported asynchronously instead of breaking history, queue or toolset operations. Event delivery iterates a copy of the listeners and skips ones removed meanwhile.
+- `dispose()` on the queue, history and toolset publishes a final snapshot before the store is disposed, so subscribers observe the final state.
+- `EditorCore.dispose()` attempts every manager even if one throws, then rethrows the collected errors.
+
 ## [0.1.3] - 2026-12-28
 
 ### Added
@@ -52,7 +80,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - ESM and CommonJS builds with type declarations.
 - Bilingual (English/Korean) documentation site and interactive demo.
 
-[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.0...v0.1.1

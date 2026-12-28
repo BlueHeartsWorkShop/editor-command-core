@@ -1,5 +1,12 @@
 import { reportAsyncError } from "./report-error.js";
 import {
+  getOwnerWindow,
+  isEditableTarget,
+  isSpaceControlTarget,
+  matchesShortcut,
+  parseShortcut,
+} from "./shortcuts.js";
+import {
   DISPOSE_SYMBOL,
   StoreEmitter,
   type DisposableStore,
@@ -51,81 +58,18 @@ export interface ToolsetSnapshot<TToolId extends string> {
   availableTools: readonly TToolId[];
 }
 
+export type ToolsetEvent<TToolId extends string> =
+  | { readonly type: "activate"; readonly from: TToolId; readonly to: TToolId; readonly timestamp: number }
+  | { readonly type: "push"; readonly from: TToolId; readonly to: TToolId; readonly timestamp: number }
+  | { readonly type: "pop"; readonly from: TToolId; readonly to: TToolId; readonly timestamp: number }
+  | { readonly type: "dispose"; readonly timestamp: number };
+
+export type ToolsetEventListener<TToolId extends string> = (event: ToolsetEvent<TToolId>) => void;
+
 interface Frame<TToolId> {
   id: TToolId;
   /** Set when the hold key was released while another tool was on top. */
   released: boolean;
-}
-
-interface Shortcut {
-  key: string;
-  ctrl: boolean;
-  meta: boolean;
-  alt: boolean;
-  shift: boolean;
-}
-
-const MODIFIER_PREFIX = /^(ctrl|control|meta|cmd|alt|option|shift)\+(.+)$/i;
-const KEY_ALIASES = new Map([["ctrl", "control"], ["cmd", "meta"], ["option", "alt"]]);
-/** Controls where Space means "press", so shortcuts must leave it alone. */
-const SPACE_CONTROLS = 'button, a[href], summary, [role="button"], [role="link"], ' +
-  '[role="checkbox"], [role="switch"], [role="radio"]';
-
-function parseShortcut(value: string): Shortcut {
-  // A literal " " means Space; other whitespace around "+" is ignored.
-  const text = value.replace(/(^|\+) $/, "$1space").trim().replace(/\s*\+\s*/g, "+");
-  const shortcut: Shortcut = { key: text, ctrl: false, meta: false, alt: false, shift: false };
-  let match = MODIFIER_PREFIX.exec(shortcut.key);
-  while (match) {
-    const modifier = (match[1] as string).toLowerCase();
-    if (modifier === "ctrl" || modifier === "control") shortcut.ctrl = true;
-    else if (modifier === "meta" || modifier === "cmd") shortcut.meta = true;
-    else if (modifier === "alt" || modifier === "option") shortcut.alt = true;
-    else shortcut.shift = true;
-    shortcut.key = match[2] as string;
-    match = MODIFIER_PREFIX.exec(shortcut.key);
-  }
-  const key = shortcut.key.toLowerCase();
-  shortcut.key = KEY_ALIASES.get(key) ?? key;
-  return shortcut;
-}
-
-function matchesShortcut(event: KeyboardEvent, shortcut: Shortcut): boolean {
-  // A standalone modifier shortcut always carries its own flag, so ignore that one.
-  const own = shortcut.key;
-  if ((own !== "control" && event.ctrlKey !== shortcut.ctrl) ||
-      (own !== "meta" && event.metaKey !== shortcut.meta) ||
-      (own !== "alt" && event.altKey !== shortcut.alt) ||
-      (shortcut.shift && !event.shiftKey)) return false;
-  const key = (event.key ?? "").toLowerCase();
-  const code = (event.code ?? "").toLowerCase();
-  if (shortcut.key === "space") return code === "space" || key === " ";
-  if (key === shortcut.key || code === shortcut.key) return true;
-  // Shift turns a digit into punctuation; match the physical digit key.
-  if (shortcut.shift && /^\d$/.test(shortcut.key) && code === `digit${shortcut.key}`) return true;
-  // Non-Latin layouts (and macOS Option) report a non-ASCII `key`, or "Dead" for macOS
-  // Option+E/I/U/N; use the physical key.
-  return (/^[^\x00-\x7f]$/.test(key) || (event.altKey && key === "dead")) &&
-    code === `key${shortcut.key}`;
-}
-
-function isEditable(target: EventTarget | null | undefined): boolean {
-  const element = target as Partial<HTMLElement> | null | undefined;
-  if (!element || typeof element.tagName !== "string") return false;
-  if (/^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName) || element.isContentEditable) return true;
-  // Fallback for DOM implementations without `isContentEditable`.
-  const host = element.closest?.("[contenteditable]");
-  return !!host && host.getAttribute("contenteditable") !== "false";
-}
-
-function isSpaceControl(target: EventTarget | null | undefined): boolean {
-  return !!(target as Partial<Element> | null | undefined)?.closest?.(SPACE_CONTROLS);
-}
-
-function ownerWindow(target: EventTarget): EventTarget | undefined {
-  const node = target as Partial<Node>;
-  const doc = node.nodeType === 9 ? (target as Document) : node.ownerDocument;
-  return doc?.defaultView ?? (typeof window !== "undefined" ? window : undefined);
 }
 
 /** Runs a hook, collecting its error so the state transition can still complete. */
@@ -153,6 +97,7 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
   private readonly context: TContext;
   private readonly stack: Frame<TToolId>[] = [];
   private readonly bindings = new Set<Unsubscribe>();
+  private readonly eventListeners = new Set<ToolsetEventListener<TToolId>>();
   private readonly store: StoreEmitter<ToolsetSnapshot<TToolId>>;
   private baseTool: TToolId;
   private busy = false;
@@ -198,6 +143,13 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
   getSnapshot = (): ToolsetSnapshot<TToolId> => this.store.getSnapshot();
 
   subscribe = (listener: StoreListener): Unsubscribe => this.store.subscribe(listener);
+
+  onEvent(listener: ToolsetEventListener<TToolId>): Unsubscribe {
+    if (this.disposed) return () => {};
+    const subscription: ToolsetEventListener<TToolId> = (event) => listener(event);
+    this.eventListeners.add(subscription);
+    return () => this.eventListeners.delete(subscription);
+  }
 
   getTool(toolId: TToolId): ToolDefinition<TToolId, TContext> | undefined {
     return this.tools.get(toolId);
@@ -280,7 +232,10 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
         return false;
       }
       attempt(errors, () => this.tools.get(toolId)?.onEnter?.(this.context, info));
-      if (errors.length > 0) this.store.invalidate();
+      this.store.invalidate();
+      if (!this.disposed) {
+        this.emitEvent({ type: "activate", from, to: toolId, timestamp: Date.now() });
+      }
       throwCollected(errors);
       return true;
     });
@@ -336,6 +291,10 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
         }
         throw error;
       }
+      this.store.invalidate();
+      if (!this.disposed) {
+        this.emitEvent({ type: "push", from, to: toolId, timestamp: Date.now() });
+      }
       return true;
     });
   }
@@ -378,7 +337,7 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
       const physical = event.code || (event.key ?? "").toLowerCase();
       const origin = event.composedPath()[0] ?? event.target;
       const isSpace = event.code === "Space" || event.key === " ";
-      const editable = isEditable(origin);
+      const editable = isEditableTarget(origin);
       const stale = held.get(physical);
       if (stale) {
         if (event.repeat) {
@@ -396,7 +355,7 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
         if (!this.bindings.has(unbind)) return;
       }
       if (event.repeat || event.isComposing || event.defaultPrevented || editable ||
-          (isSpace && isSpaceControl(origin))) return;
+          (isSpace && isSpaceControlTarget(origin))) return;
       const match = bound.find((binding) => matchesShortcut(event, binding.shortcut));
       if (!match) return;
       event.preventDefault();
@@ -444,7 +403,7 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
     const blurType = isElement ? "focusout" : "blur";
     const onBlur = isElement ? focusout : releaseAll;
     // The owner window still sees keyup and blur after focus leaves the target.
-    const owner = ownerWindow(target);
+    const owner = getOwnerWindow(target);
     const root = owner === target ? undefined : owner;
     target.addEventListener("keydown", keydown);
     target.addEventListener("keyup", keyup);
@@ -468,7 +427,12 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.store.invalidate();
+    this.emitEvent({ type: "dispose", timestamp: Date.now() });
+    this.eventListeners.clear();
     for (const unbind of [...this.bindings]) unbind();
+    this.store.invalidate();
+    this.store.flush();
     this.store.dispose();
   }
 
@@ -493,9 +457,26 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
       if (!this.disposed) {
         attempt(errors, () => this.tools.get(to)?.onResume?.(this.context, { resumedFrom: frame.id }));
       }
+      // Emitted inside `run`, like activate and push, after state is fresh.
+      this.store.invalidate();
+      if (!this.disposed) {
+        this.emitEvent({ type: "pop", from: frame.id, to, timestamp: Date.now() });
+      }
     });
-    if (errors.length > 0) this.store.invalidate();
     return frame.id;
+  }
+
+  private emitEvent(event: ToolsetEvent<TToolId>): void {
+    if (this.eventListeners.size === 0) return;
+    const frozen = Object.freeze(event);
+    for (const listener of [...this.eventListeners]) {
+      if (!this.eventListeners.has(listener)) continue;
+      try {
+        listener(frozen);
+      } catch (error) {
+        reportAsyncError(error);
+      }
+    }
   }
 
   private popReleased(errors: unknown[]): void {

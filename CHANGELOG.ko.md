@@ -8,6 +8,34 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
+### 추가
+
+- `PriorityCommandQueue`, `HistoryManager`, `ToolsetManager`를 묶는 `EditorCore` 퍼사드와 `createEditorCore()`(`EditorCoreConfig`, `QueuedHistoryOptions` 포함). `executeQueued()`, `transactionQueued()`, 단일 `dispose()`를 제공합니다.
+- `IndexedBinaryHeap<TKey, TValue>`: `has`/`get`/`peek` O(1), `set`/`delete`/`pop` O(log n).
+- 독립 단축키 엔진: `bindShortcuts`, `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget`, `getOwnerWindow`와 `ParsedShortcut` / `ShortcutBinding` 타입.
+- `StoreEmitterOptions`(`batchNotifications`, `lazy`). `StoreEmitter`가 `boolean | StoreEmitterOptions`를 받습니다.
+- `PriorityCommandQueue`(`CommandEventListener`), `HistoryManager`(`HistoryEvent`, `HistoryEventListener`), `ToolsetManager`(`ToolsetEvent`, `ToolsetEventListener`)의 타입 있는 `onEvent(listener)` 훅.
+- `HistoryCommand.dispose()`, `HistoryManagerOptions.onEvict`, `HistoryEvictReason` 타입(`"depth"`, `"branch"`, `"clear"`, `"dispose"`).
+- `RollbackFailureError` export(`code: "ROLLBACK_FAILURE"`).
+- React, Vue, Svelte 어댑터(`useExternalStore`, `useExternalStoreWithStop`, `useCommandQueue`, `useHistory`, `useToolset`, `toSvelteStore`, `createCommandQueueStore`, `createHistoryStore`, `createToolsetStore`)에 선택적 `selector`, `isEqual` 인자와 `SnapshotSelector`, `EqualityFn` 타입 추가.
+
+### 변경
+
+- `PriorityCommandQueue`가 대기 커맨드를 `IndexedBinaryHeap`에 보관하므로 병합·취소 시 큐 전체를 탐색하지 않으며, 이벤트 로그는 고정 크기 O(1) 링 버퍼에 보관합니다.
+- `PriorityCommandQueue`가 lazy `StoreEmitter`를 사용합니다. 스냅샷은 `getSnapshot()` 호출 또는 알림이 리스너에 도달할 때 다시 만들어집니다.
+- `ToolsetManager.bindShortcuts`가 공용 단축키 엔진에 위임합니다.
+- `ToolsetManager`가 훅 에러 때만이 아니라 모든 `activate`, `pushTemporary`, `popTemporary` 이후 스냅샷을 갱신합니다.
+- README, CHANGELOG, 가이드, API 레퍼런스, 아키텍처, 프레임워크, 비교, 인덱스 문서(영·한)를 v0.2.0에 맞게 갱신했습니다.
+
+### 수정
+
+- 생명주기·재진입 강화: 진행 중인 `execute`, `undo`, `redo`, `transaction`, `mergeWith()` 중에 `HistoryManager`를 `dispose()`하면 대기 중인 커맨드를 정확히 한 번 폐기하고(`command.dispose`, `"dispose"` 사유의 `onEvict`), 해제 이후 이벤트를 발생시키지 않으며 `savedCursor`를 건드리지 않습니다.
+- `command.dispose`, `onEvict`, `onEvent` 리스너에서 발생한 에러는 큐·히스토리·도구 모음 동작을 깨뜨리지 않고 비동기로 보고됩니다. 이벤트 전달은 리스너 복사본을 순회하며 도중에 제거된 리스너는 건너뜁니다.
+- 큐·히스토리·도구 모음의 `dispose()`가 스토어를 해제하기 전에 마지막 스냅샷을 발행하므로 구독자가 최종 상태를 확인할 수 있습니다.
+- `EditorCore.dispose()`는 한 매니저가 throw 해도 모든 매니저를 시도한 뒤 모인 에러를 다시 던집니다.
+
 ## [0.1.3] - 2026-12-28
 
 ### 추가
@@ -52,7 +80,8 @@
 - 타입 선언을 포함한 ESM·CommonJS 빌드.
 - 영문·한국어 문서 사이트와 인터랙티브 데모.
 
-[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.0...v0.1.1

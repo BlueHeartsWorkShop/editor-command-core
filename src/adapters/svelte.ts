@@ -3,20 +3,36 @@ import type { HistoryManager, HistorySnapshot } from "../history-manager.js";
 import type { ExternalStore, Unsubscribe } from "../store.js";
 import type { ToolsetManager, ToolsetSnapshot } from "../toolset-manager.js";
 
+export type SnapshotSelector<TSnapshot, TSelected> = (snapshot: TSnapshot) => TSelected;
+export type EqualityFn<T> = (a: T, b: T) => boolean;
+
 export interface SvelteReadable<TSnapshot> {
   subscribe(run: (value: TSnapshot) => void): Unsubscribe;
 }
 
+const identity = <T>(value: T): T => value;
+
 export function toSvelteStore<TSnapshot>(
   store: ExternalStore<TSnapshot>,
-): SvelteReadable<TSnapshot> {
+): SvelteReadable<TSnapshot>;
+export function toSvelteStore<TSnapshot, TSelected>(
+  store: ExternalStore<TSnapshot>,
+  selector: SnapshotSelector<TSnapshot, TSelected>,
+  isEqual?: EqualityFn<TSelected>,
+): SvelteReadable<TSelected>;
+export function toSvelteStore<TSnapshot, TSelected = TSnapshot>(
+  store: ExternalStore<TSnapshot>,
+  selector?: SnapshotSelector<TSnapshot, TSelected>,
+  isEqual: EqualityFn<TSelected> = Object.is,
+): SvelteReadable<TSelected> {
+  const select = selector ?? (identity as SnapshotSelector<TSnapshot, TSelected>);
   return {
     subscribe(run) {
-      let current = store.getSnapshot();
+      let current = select(store.getSnapshot());
       // Skips a batched notification that was already pending at subscription time.
       const unsubscribe = store.subscribe(() => {
-        const next = store.getSnapshot();
-        if (Object.is(next, current)) return;
+        const next = select(store.getSnapshot());
+        if (isEqual(current, next)) return;
         current = next;
         run(next);
       });
@@ -33,16 +49,52 @@ export function toSvelteStore<TSnapshot>(
 
 export function createCommandQueueStore(
   queue: PriorityCommandQueue,
-): SvelteReadable<CommandQueueSnapshot> {
-  return toSvelteStore(queue);
+): SvelteReadable<CommandQueueSnapshot>;
+export function createCommandQueueStore<TSelected>(
+  queue: PriorityCommandQueue,
+  selector: SnapshotSelector<CommandQueueSnapshot, TSelected>,
+  isEqual?: EqualityFn<TSelected>,
+): SvelteReadable<TSelected>;
+export function createCommandQueueStore<TSelected = CommandQueueSnapshot>(
+  queue: PriorityCommandQueue,
+  selector?: SnapshotSelector<CommandQueueSnapshot, TSelected>,
+  isEqual?: EqualityFn<TSelected>,
+): SvelteReadable<TSelected> {
+  return selector
+    ? toSvelteStore(queue, selector, isEqual)
+    : (toSvelteStore(queue) as unknown as SvelteReadable<TSelected>);
 }
 
-export function createHistoryStore(history: HistoryManager): SvelteReadable<HistorySnapshot> {
-  return toSvelteStore(history);
+export function createHistoryStore(history: HistoryManager): SvelteReadable<HistorySnapshot>;
+export function createHistoryStore<TSelected>(
+  history: HistoryManager,
+  selector: SnapshotSelector<HistorySnapshot, TSelected>,
+  isEqual?: EqualityFn<TSelected>,
+): SvelteReadable<TSelected>;
+export function createHistoryStore<TSelected = HistorySnapshot>(
+  history: HistoryManager,
+  selector?: SnapshotSelector<HistorySnapshot, TSelected>,
+  isEqual?: EqualityFn<TSelected>,
+): SvelteReadable<TSelected> {
+  return selector
+    ? toSvelteStore(history, selector, isEqual)
+    : (toSvelteStore(history) as unknown as SvelteReadable<TSelected>);
 }
 
 export function createToolsetStore<TToolId extends string, TContext = unknown>(
   toolset: ToolsetManager<TToolId, TContext>,
-): SvelteReadable<ToolsetSnapshot<TToolId>> {
-  return toSvelteStore(toolset);
+): SvelteReadable<ToolsetSnapshot<TToolId>>;
+export function createToolsetStore<TToolId extends string, TContext = unknown, TSelected = ToolsetSnapshot<TToolId>>(
+  toolset: ToolsetManager<TToolId, TContext>,
+  selector: SnapshotSelector<ToolsetSnapshot<TToolId>, TSelected>,
+  isEqual?: EqualityFn<TSelected>,
+): SvelteReadable<TSelected>;
+export function createToolsetStore<TToolId extends string, TContext = unknown, TSelected = ToolsetSnapshot<TToolId>>(
+  toolset: ToolsetManager<TToolId, TContext>,
+  selector?: SnapshotSelector<ToolsetSnapshot<TToolId>, TSelected>,
+  isEqual?: EqualityFn<TSelected>,
+): SvelteReadable<TSelected> {
+  return selector
+    ? toSvelteStore(toolset, selector, isEqual)
+    : (toSvelteStore(toolset) as unknown as SvelteReadable<TSelected>);
 }

@@ -3,14 +3,18 @@
 # 아키텍처
 
 ```text
-BinaryHeap ──▶ PriorityCommandQueue ─┐
-                    HistoryManager ──┼─▶ StoreEmitter ──▶ ExternalStore ──▶ adapters
-                    ToolsetManager ──┘
+IndexedBinaryHeap ──▶ PriorityCommandQueue ─┐
+                         HistoryManager ────┼─▶ StoreEmitter ──▶ ExternalStore ──▶ adapters
+                         ToolsetManager ────┘   (lazy: queue)
+                              ▲  shortcuts (bindShortcuts)
+                    EditorCore (optional facade over all three)
 ```
 
-세 매니저는 서로 의존하지 않으며 스토어 계층만 공유합니다.
+세 매니저는 서로 의존하지 않고 스토어 계층만 공유합니다. `EditorCore`는 그 위의 선택적 조합 계층입니다.
 
 ## BinaryHeap과 FIFO 동률 처리
+
+> v0.2.0부터 큐 자체는 같은 비교 함수를 쓰는 `IndexedBinaryHeap`(아래)을 사용합니다. 이 절의 비용 표는 `BinaryHeap` 기준입니다.
 
 `BinaryHeap<T>`는 비교 함수로 정렬하는 배열 기반 최소 힙입니다.
 
@@ -78,6 +82,54 @@ queued ──▶ running ──▶ completed
 - `activate`는 스택 전체를 비우고(임시 도구마다 `onExit` 호출) 이전 기본 도구를 벗어나 새 도구에 진입합니다. 이렇게 제거된 도구에는 `onResume`을 호출하지 않습니다. 임시 도구가 있는 상태에서 현재 기본 도구를 activate하면 그 도구의 `onExit`와 `onEnter`가 다시 실행됩니다.
 - 홀드 단축키는 누른 순서와 다르게 해제될 수 있습니다. 맨 위가 아닌 도구의 키를 놓으면 표시만 해 두고, 맨 위에 올라왔을 때 pop합니다.
 - 훅이 실행되는 동안 매니저는 busy 상태이며, 추가 도구 변경은 `false` 또는 `undefined`를 반환합니다.
+
+## IndexedBinaryHeap과 RingBuffer (v0.2.0)
+
+`PriorityCommandQueue`는 대기 중인 커맨드를 `IndexedBinaryHeap<number, QueueEntry>`에 저장합니다. 최소 힙과 키→힙 인덱스 `Map`으로 구성되며, 모든 항목에는 증가하는 숫자 키가 부여됩니다.
+
+| 연산 | 비용 |
+| --- | --- |
+| `has`, `get`, `peek`, `size` | O(1) |
+| `set`(삽입 또는 갱신), `delete`, `pop` | O(log n) |
+
+따라서 대기 중인 커맨드의 취소·병합은 `BinaryHeap.find`/`removeWhere`/`replaceWhere`의 O(n) 탐색 대신 키 기반 O(log n) 갱신입니다. 비교 함수는 그대로라 FIFO 동률 처리도 유지됩니다. `BinaryHeap`도 계속 export 됩니다.
+
+큐의 `recentEvents` 로그는 고정 크기 링 버퍼(`maxEventLog` 슬롯, head 인덱스, 개수)입니다. 추가 시 가장 오래된 슬롯을 O(1)로 덮어쓰며 `Array.shift`를 쓰지 않습니다. 링 버퍼는 내부 구현이라 export 되지 않으며, 스냅샷은 순서대로 복사해 냅니다.
+
+## 지연(lazy) StoreEmitter (v0.2.0)
+
+`StoreEmitter`는 `boolean | StoreEmitterOptions`(`batchNotifications`, `lazy`)를 받습니다. lazy 모드에서 `invalidate()`는 스냅샷을 dirty로 표시하고 알림만 예약합니다. 스냅샷은 `getSnapshot()` 호출 시, 또는 flush가 리스너에게 도달할 때 다시 만들어집니다. 구독자도 읽기도 없으면 큐에 활동이 몰려도 스냅샷을 전혀 만들지 않습니다. 다시 만든 스냅샷이 마지막으로 알린 것과 동일하면 flush는 리스너를 호출하지 않습니다. `PriorityCommandQueue`는 lazy이고 `HistoryManager`, `ToolsetManager`는 즉시(eager) 방식입니다.
+
+참조 안정성은 그대로입니다. 변경 사이에는 `getSnapshot()`이 같은 동결 객체를 반환합니다.
+
+## 단축키 엔진 (v0.2.0)
+
+키 처리는 독립 모듈에 있습니다: `parseShortcut`, `matchesShortcut`, `bindShortcuts`와 대상 판별 헬퍼. `ToolsetManager.bindShortcuts`는 도구 정의를 `ShortcutBinding`으로 바꿔 위임할 뿐입니다. press 바인딩은 keydown에서 `onPress`를 호출합니다. hold 바인딩은 keydown에서 `onHoldStart`, keyup·blur/focusout·unbind 시 `onHoldEnd`를 정확히 한 번 호출하며, `onHoldStart` 실행 중에 키를 놓아도 마찬가지입니다.
+
+## EditorCore 퍼사드 (v0.2.0)
+
+```text
+EditorCore ── queue    (PriorityCommandQueue)
+           ├─ history  (HistoryManager)
+           └─ toolset  (ToolsetManager)
+executeQueued / transactionQueued: 큐 작업 ──▶ history.execute / history.transaction
+dispose(): toolset ▶ queue ▶ history
+```
+
+`EditorCore`는 자체 상태가 없습니다. 큐잉 헬퍼 덕분에 히스토리 작업이 큐의 우선순위·취소·병합 규칙을 따릅니다. 해제 시 세 매니저를 모두 시도한 뒤 모인 에러를 던집니다.
+
+## 이벤트와 생명주기 흐름 (v0.2.0)
+
+`onEvent` 리스너는 `subscribe` 리스너와 별개입니다. 이벤트는 무슨 일이 일어났는지, 스냅샷은 그 이후의 상태를 나타냅니다.
+
+1. 상태 변경이 내부 상태를 갱신하고 `store.invalidate()`를 호출합니다.
+2. `emitEvent`는 같은 작업 안에서 상태가 최신인 뒤에 실행되므로, 이벤트 리스너 안에서 `getSnapshot()`을 호출하면 이미 변경이 반영돼 있습니다.
+3. 이벤트 객체는 동결되어 리스너 집합의 복사본에 전달됩니다. 발행 도중 제거된 리스너는 건너뛰고, throw 한 리스너는 `reportError`(없으면 microtask에서 재throw)로 보고되며 다른 리스너에 영향이 없습니다.
+4. 스냅샷 구독자는 이후 microtask에서 알림을 받습니다.
+
+히스토리 퇴출: 항목이 스택을 떠나면(`"depth"`, `"branch"`, `"clear"`, `"dispose"`) `command.dispose()`, `onEvict`, `"evict"` 이벤트 순으로 실행됩니다. 병합된 항목은 두 커맨드의 정리 함수를 모두 가집니다. 진행 중인 커맨드가 있는 상태에서 `dispose()`가 호출되면 그 커맨드도 같은 방식(`"dispose"`)으로 폐기되고, 해제 이후에는 이벤트를 발생시키지 않으며 `savedCursor`는 건드리지 않습니다.
+
+`dispose()` 시 각 매니저는 마지막 `dispose` 이벤트(히스토리·도구 모음)를 발생시키고, 리스너를 비우고, 마지막 스냅샷을 발행한 뒤 스토어를 해제하므로 구독자는 최종 유휴 상태를 받습니다.
 
 ## 알림과 스냅샷
 

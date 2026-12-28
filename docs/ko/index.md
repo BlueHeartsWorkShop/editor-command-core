@@ -28,4 +28,8 @@ features:
     details: 렌더링 방식에 묶이지 않는 ESM·CommonJS 빌드. UI 프레임워크는 선택적 peer dependency입니다.
   - title: 최신 자원 관리
     details: 모든 매니저가 Symbol.dispose를 구현하므로 using 선언과 함께 쓸 수 있습니다.
+  - title: 통합 EditorCore (v0.2.0)
+    details: createEditorCore 퍼사드 하나로 큐·히스토리·도구 모음을 묶고, O(log n) 인덱스 힙과 O(1) 링 버퍼가 뒷받침합니다.
+  - title: 이벤트와 자원 퇴출 (v0.2.0)
+    details: 타입 있는 onEvent 훅, 자원 정리용 command.dispose와 onEvict, 독립 단축키, selector/isEqual 어댑터를 제공합니다.
 ---

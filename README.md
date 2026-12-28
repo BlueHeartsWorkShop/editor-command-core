@@ -22,6 +22,31 @@ A zero-dependency TypeScript core for building editors: a priority async command
 
 All three expose `subscribe()` and `getSnapshot()`, so they work as external stores in any UI layer. Store notifications are batched in a microtask by default.
 
+## What's new in v0.2.0
+
+- **`EditorCore` / `createEditorCore`**: one optional facade over the queue, history and toolset, with `executeQueued`, `transactionQueued` and a single `dispose()`.
+- **`IndexedBinaryHeap` + ring buffer**: the queue keeps pending commands in a keyed heap (O(1) lookup, O(log n) update/removal) and its event log in an O(1) ring buffer.
+- **Lazy `StoreEmitter`** (`{ lazy: true }`): the queue rebuilds snapshots only when read or delivered to a listener.
+- **Standalone shortcuts**: `bindShortcuts`, `parseShortcut`, `matchesShortcut` and target helpers work without a toolset.
+- **Typed `onEvent` hooks** on `PriorityCommandQueue`, `HistoryManager` and `ToolsetManager`.
+- **Resource lifecycle**: `HistoryCommand.dispose`, `HistoryManagerOptions.onEvict` and an exported `RollbackFailureError`.
+- **React / Vue / Svelte adapters** accept `selector` and a custom `isEqual`. In React, keep the selector reference stable.
+
+```ts
+import { createEditorCore } from "editor-command-core";
+
+const editor = createEditorCore({
+  history: { maxDepth: 100, onEvict: (command, reason) => console.debug(command.label, reason) },
+  toolset: { initialTool: "select", context: {}, tools: [{ id: "select" }, { id: "pan" }] },
+});
+
+editor.queue.onEvent((event) => console.debug(event.status, event.id));
+await editor.executeQueued({ label: "Edit", execute() {}, undo() {} }).promise;
+editor.dispose();
+```
+
+See the [Guide](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/guide.md), [API Reference](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/api.md) and [Changelog](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/CHANGELOG.md).
+
 ## Installation
 
 ```sh
@@ -221,6 +246,10 @@ Config: `initialTool`, `tools`, `context`, optional `transitions`.
 
 Tool hooks: `canActivate`, `onEnter`, `onExit`, `onSuspend`, `onResume`.
 
+### `EditorCore`
+
+`createEditorCore({ queue?, history?, toolset })` returns an `EditorCore` with `queue`, `history`, `toolset`, `executeQueued(command, options?)`, `transactionQueued(label, fn, options?)` and `dispose()`. `onEvent(listener)` exists on all three managers. Standalone shortcut helpers: `bindShortcuts`, `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget`, `getOwnerWindow`.
+
 ### Adapters
 
 | Import | Exports |
@@ -228,6 +257,8 @@ Tool hooks: `canActivate`, `onEnter`, `onExit`, `onSuspend`, `onResume`.
 | `editor-command-core/react` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore` |
 | `editor-command-core/vue` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore`, `useExternalStoreWithStop` |
 | `editor-command-core/svelte` | `createCommandQueueStore`, `createHistoryStore`, `createToolsetStore`, `toSvelteStore` |
+
+Every adapter function accepts an optional `selector` and `isEqual`, and exports the `SnapshotSelector` and `EqualityFn` types.
 
 ## Interactive demo
 

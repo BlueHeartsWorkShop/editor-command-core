@@ -271,6 +271,109 @@ const unsubscribe = history.subscribe(() => {
 
 Notifications are batched in a microtask. Among the managers, only the queue exposes `batchNotifications: false` (custom `StoreEmitter` instances also accept it).
 
+## What is new in v0.2.0
+
+### One facade: `createEditorCore`
+
+`EditorCore` composes the queue, history and toolset. Each part accepts a ready instance or its options.
+
+```ts
+import { CommandPriority, createEditorCore, type HistoryCommand } from "editor-command-core";
+
+const editor = createEditorCore({
+  queue: { concurrency: 1 },
+  history: { maxDepth: 100 },
+  toolset: {
+    initialTool: "select",
+    context: {},
+    tools: [
+      { id: "select", shortcut: "v" },
+      { id: "pan", holdShortcut: "Space" },
+    ],
+  },
+});
+
+const moveNode: HistoryCommand = {
+  label: "Move node",
+  execute: () => { /* apply */ },
+  undo: () => { /* revert */ },
+};
+
+// Runs through the queue (priority, cancellation, coalescing), then records in history.
+await editor.executeQueued(moveNode, { priority: CommandPriority.HIGH }).promise;
+
+await editor.transactionQueued("Align nodes", async (tx) => {
+  await tx.execute(moveNode);
+}).promise;
+
+editor.dispose(); // toolset, queue, then history
+```
+
+### Telemetry and logging with `onEvent`
+
+`onEvent` exists on the queue, history and toolset. Listeners get frozen, typed events, and a throwing listener never affects the others.
+
+```ts
+const stopQueue = editor.queue.onEvent((event) => {
+  if (event.status === "failed") console.error("command failed", event.id, event.error);
+  if (event.status === "completed") metrics.timing(event.label ?? event.id, event.durationMs ?? 0);
+});
+
+const stopHistory = editor.history.onEvent((event) => {
+  if (event.type === "transaction:rollback") console.warn("rolled back", event.label, event.error);
+  if (event.type === "execute") analytics.track("edit", { label: event.meta.label, merged: event.merged });
+});
+
+const stopToolset = editor.toolset.onEvent((event) => {
+  if (event.type !== "dispose") console.debug(`${event.type}: ${event.from} -> ${event.to}`);
+});
+
+// Each onEvent returns an Unsubscribe. All listeners are removed by dispose().
+```
+
+### Resource cleanup: `command.dispose` and `onEvict`
+
+When a command leaves history (`"depth"`, `"branch"`, `"clear"` or `"dispose"`), its optional `dispose()` runs, then `onEvict`. Use them to release object URLs, GPU buffers or other resources a command owns.
+
+```ts
+import { HistoryManager } from "editor-command-core";
+
+const history = new HistoryManager({
+  maxDepth: 50,
+  onEvict: (command, reason) => console.debug("evicted", command.label, reason),
+});
+
+const url = URL.createObjectURL(blob);
+await history.execute({
+  label: "Import image",
+  execute: () => { layer.src = url; },
+  undo: () => { layer.src = ""; },
+  dispose: () => URL.revokeObjectURL(url), // runs when the entry is evicted
+});
+```
+
+Hook errors are reported asynchronously and never break history. If a rollback or recovery step fails, the rejection is a `RollbackFailureError` (`code === "ROLLBACK_FAILURE"`), meaning the document may no longer match the history cursor.
+
+### Standalone shortcuts
+
+`bindShortcuts` is the engine behind `ToolsetManager.bindShortcuts`, usable without a toolset. Typing in editable fields, IME composition, key repeat and Space on buttons or links are ignored.
+
+```ts
+import { bindShortcuts } from "editor-command-core";
+
+const unbind = bindShortcuts(window, [
+  { shortcut: "Ctrl+Z", onPress: () => void history.undo() },
+  {
+    shortcut: "Space",
+    hold: true,
+    onHoldStart: () => { canvas.style.cursor = "grab"; },
+    onHoldEnd: () => { canvas.style.cursor = ""; },
+  },
+]);
+
+unbind(); // removes listeners and ends any active hold
+```
+
 ## Cleanup and `Symbol.dispose`
 
 Every manager has `dispose()` and implements `Symbol.dispose`.
@@ -290,6 +393,7 @@ Every manager has `dispose()` and implements `Symbol.dispose`.
 | `PriorityCommandQueue` | Cancels pending and running commands; later `enqueue` throws. |
 | `HistoryManager` | Later and not-yet-started operations reject. |
 | `ToolsetManager` | Unbinds shortcuts and drops listeners. |
+| `EditorCore` | Disposes toolset, queue and history in order; collected errors are rethrown (`AggregateError` if several). |
 
 ## Next
 

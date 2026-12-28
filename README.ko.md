@@ -22,6 +22,31 @@
 
 세 클래스 모두 `subscribe()`와 `getSnapshot()`을 제공하므로 어떤 UI 계층에서도 외부 스토어로 쓸 수 있습니다. 스토어 알림은 기본적으로 microtask 단위로 묶여 전달됩니다.
 
+## v0.2.0 새 기능
+
+- **`EditorCore` / `createEditorCore`**: 큐, 히스토리, 도구 모음을 묶는 선택적 퍼사드. `executeQueued`, `transactionQueued`, 단일 `dispose()`를 제공합니다.
+- **`IndexedBinaryHeap` + 링 버퍼**: 큐가 대기 커맨드를 키 기반 힙(조회 O(1), 갱신·삭제 O(log n))에, 이벤트 로그를 O(1) 링 버퍼에 보관합니다.
+- **lazy `StoreEmitter`** (`{ lazy: true }`): 큐는 스냅샷을 읽거나 리스너에 전달할 때만 다시 만듭니다.
+- **독립 단축키**: `bindShortcuts`, `parseShortcut`, `matchesShortcut`과 대상 헬퍼를 도구 모음 없이 사용할 수 있습니다.
+- **타입 있는 `onEvent` 훅**: `PriorityCommandQueue`, `HistoryManager`, `ToolsetManager`.
+- **자원 생명주기**: `HistoryCommand.dispose`, `HistoryManagerOptions.onEvict`, export 된 `RollbackFailureError`.
+- **React / Vue / Svelte 어댑터**가 `selector`와 사용자 정의 `isEqual`을 받습니다. React에서는 selector 참조를 안정적으로 유지하세요.
+
+```ts
+import { createEditorCore } from "editor-command-core";
+
+const editor = createEditorCore({
+  history: { maxDepth: 100, onEvict: (command, reason) => console.debug(command.label, reason) },
+  toolset: { initialTool: "select", context: {}, tools: [{ id: "select" }, { id: "pan" }] },
+});
+
+editor.queue.onEvent((event) => console.debug(event.status, event.id));
+await editor.executeQueued({ label: "Edit", execute() {}, undo() {} }).promise;
+editor.dispose();
+```
+
+[가이드](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/guide.ko.md), [API 레퍼런스](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/api.ko.md), [변경 이력](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/CHANGELOG.ko.md)를 참고하세요.
+
 ## 설치
 
 ```sh
@@ -221,6 +246,10 @@ const snapshot = useHistory(history);
 
 도구 훅: `canActivate`, `onEnter`, `onExit`, `onSuspend`, `onResume`.
 
+### `EditorCore`
+
+`createEditorCore({ queue?, history?, toolset })`는 `queue`, `history`, `toolset`, `executeQueued(command, options?)`, `transactionQueued(label, fn, options?)`, `dispose()`를 가진 `EditorCore`를 반환합니다. `onEvent(listener)`는 세 매니저 모두에 있습니다. 독립 단축키 헬퍼: `bindShortcuts`, `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget`, `getOwnerWindow`.
+
 ### 어댑터
 
 | import 경로 | export |
@@ -228,6 +257,8 @@ const snapshot = useHistory(history);
 | `editor-command-core/react` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore` |
 | `editor-command-core/vue` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore`, `useExternalStoreWithStop` |
 | `editor-command-core/svelte` | `createCommandQueueStore`, `createHistoryStore`, `createToolsetStore`, `toSvelteStore` |
+
+모든 어댑터 함수는 선택적 `selector`와 `isEqual`을 받으며 `SnapshotSelector`, `EqualityFn` 타입을 export 합니다.
 
 ## 인터랙티브 데모
 

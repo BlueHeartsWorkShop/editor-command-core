@@ -28,4 +28,8 @@ features:
     details: Rendering-agnostic ESM and CommonJS builds. UI frameworks are optional peer dependencies.
   - title: Modern Resource Management
     details: Every manager implements Symbol.dispose, so it works with the using declaration.
+  - title: Unified EditorCore (v0.2.0)
+    details: One createEditorCore facade over queue, history and toolset, backed by an O(log n) indexed heap and an O(1) ring buffer.
+  - title: Events and Eviction (v0.2.0)
+    details: Typed onEvent hooks, command.dispose and onEvict for resource cleanup, standalone shortcuts, and selector/isEqual adapters.
 ---

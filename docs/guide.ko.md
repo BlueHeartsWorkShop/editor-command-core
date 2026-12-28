@@ -271,6 +271,109 @@ const unsubscribe = history.subscribe(() => {
 
 알림은 microtask 단위로 묶입니다. 매니저 중에서는 큐만 `batchNotifications: false` 옵션을 노출합니다(직접 생성한 `StoreEmitter`에서도 설정 가능).
 
+## v0.2.0 새 기능
+
+### 하나의 퍼사드: `createEditorCore`
+
+`EditorCore`는 큐, 히스토리, 도구 모음을 묶습니다. 각 부분은 준비된 인스턴스 또는 옵션을 받습니다.
+
+```ts
+import { CommandPriority, createEditorCore, type HistoryCommand } from "editor-command-core";
+
+const editor = createEditorCore({
+  queue: { concurrency: 1 },
+  history: { maxDepth: 100 },
+  toolset: {
+    initialTool: "select",
+    context: {},
+    tools: [
+      { id: "select", shortcut: "v" },
+      { id: "pan", holdShortcut: "Space" },
+    ],
+  },
+});
+
+const moveNode: HistoryCommand = {
+  label: "Move node",
+  execute: () => { /* apply */ },
+  undo: () => { /* revert */ },
+};
+
+// Runs through the queue (priority, cancellation, coalescing), then records in history.
+await editor.executeQueued(moveNode, { priority: CommandPriority.HIGH }).promise;
+
+await editor.transactionQueued("Align nodes", async (tx) => {
+  await tx.execute(moveNode);
+}).promise;
+
+editor.dispose(); // toolset, queue, then history
+```
+
+### `onEvent`로 텔레메트리·로깅
+
+`onEvent`는 큐, 히스토리, 도구 모음에 있습니다. 리스너는 동결된 타입 이벤트를 받고, throw 하는 리스너가 다른 리스너에 영향을 주지 않습니다.
+
+```ts
+const stopQueue = editor.queue.onEvent((event) => {
+  if (event.status === "failed") console.error("command failed", event.id, event.error);
+  if (event.status === "completed") metrics.timing(event.label ?? event.id, event.durationMs ?? 0);
+});
+
+const stopHistory = editor.history.onEvent((event) => {
+  if (event.type === "transaction:rollback") console.warn("rolled back", event.label, event.error);
+  if (event.type === "execute") analytics.track("edit", { label: event.meta.label, merged: event.merged });
+});
+
+const stopToolset = editor.toolset.onEvent((event) => {
+  if (event.type !== "dispose") console.debug(`${event.type}: ${event.from} -> ${event.to}`);
+});
+
+// Each onEvent returns an Unsubscribe. All listeners are removed by dispose().
+```
+
+### 자원 정리: `command.dispose`와 `onEvict`
+
+커맨드가 히스토리를 떠나면(`"depth"`, `"branch"`, `"clear"`, `"dispose"`) 선택적 `dispose()`가 실행되고 이어서 `onEvict`가 호출됩니다. 커맨드가 소유한 object URL, GPU 버퍼 같은 자원을 해제하는 데 쓰세요.
+
+```ts
+import { HistoryManager } from "editor-command-core";
+
+const history = new HistoryManager({
+  maxDepth: 50,
+  onEvict: (command, reason) => console.debug("evicted", command.label, reason),
+});
+
+const url = URL.createObjectURL(blob);
+await history.execute({
+  label: "Import image",
+  execute: () => { layer.src = url; },
+  undo: () => { layer.src = ""; },
+  dispose: () => URL.revokeObjectURL(url), // runs when the entry is evicted
+});
+```
+
+훅의 에러는 비동기로 보고되며 히스토리를 깨뜨리지 않습니다. 롤백·복구 단계가 실패하면 `RollbackFailureError`(`code === "ROLLBACK_FAILURE"`)로 reject 되며, 문서가 히스토리 커서와 더 이상 일치하지 않을 수 있다는 뜻입니다.
+
+### 단독 단축키
+
+`bindShortcuts`는 `ToolsetManager.bindShortcuts`의 엔진으로, 도구 모음 없이 쓸 수 있습니다. 편집 가능 필드 입력, IME 조합, 키 반복, 버튼·링크 위의 Space는 무시합니다.
+
+```ts
+import { bindShortcuts } from "editor-command-core";
+
+const unbind = bindShortcuts(window, [
+  { shortcut: "Ctrl+Z", onPress: () => void history.undo() },
+  {
+    shortcut: "Space",
+    hold: true,
+    onHoldStart: () => { canvas.style.cursor = "grab"; },
+    onHoldEnd: () => { canvas.style.cursor = ""; },
+  },
+]);
+
+unbind(); // removes listeners and ends any active hold
+```
+
 ## 정리와 `Symbol.dispose`
 
 모든 매니저는 `dispose()`를 가지며 `Symbol.dispose`를 구현합니다.
@@ -290,6 +393,7 @@ const unsubscribe = history.subscribe(() => {
 | `PriorityCommandQueue` | 대기·실행 중인 커맨드를 취소하며, 이후 `enqueue`는 throw합니다. |
 | `HistoryManager` | 이후 작업과 아직 시작하지 않은 작업이 reject됩니다. |
 | `ToolsetManager` | 단축키 바인딩을 해제하고 리스너를 제거합니다. |
+| `EditorCore` | 도구 모음, 큐, 히스토리 순으로 해제하며 모인 에러를 다시 던집니다(여럿이면 `AggregateError`). |
 
 ## 다음 문서
 

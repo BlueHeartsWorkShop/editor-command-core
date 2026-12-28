@@ -86,6 +86,82 @@ The factories return objects that satisfy the Svelte store contract, so `$` auto
 
 `createCommandQueueStore(queue)` is the queue equivalent, and `toSvelteStore(store)` adapts any `ExternalStore`.
 
+## Selectors and custom `isEqual` (v0.2.0)
+
+Every hook, composable and store factory takes an optional `selector` and `isEqual` (default `Object.is`): `useExternalStore`, `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStoreWithStop` (Vue), `toSvelteStore`, `createCommandQueueStore`, `createHistoryStore` and `createToolsetStore`. The result is only republished when `isEqual` reports a change, so components that read one field are not woken by unrelated updates. The types `SnapshotSelector<TSnapshot, TSelected>` and `EqualityFn<T>` are exported from each adapter entry point.
+
+### React
+
+```tsx
+import { useCallback } from "react";
+import type { CommandQueueSnapshot, HistorySnapshot } from "editor-command-core";
+import { useCommandQueue, useHistory } from "editor-command-core/react";
+import { history, queue } from "./editor";
+
+// Module-level selector: a stable reference.
+const selectCanUndo = (s: HistorySnapshot) => s.canUndo;
+
+const shallowEqual = (a: { pending: number; running: number }, b: { pending: number; running: number }) =>
+  a.pending === b.pending && a.running === b.running;
+
+export function Toolbar() {
+  const canUndo = useHistory(history, selectCanUndo); // re-renders only when canUndo changes
+
+  // Inline selectors must be memoized; a new reference invalidates the cache.
+  const select = useCallback(
+    (s: CommandQueueSnapshot) => ({ pending: s.pendingCount, running: s.runningCount }),
+    [],
+  );
+  const { pending, running } = useCommandQueue(queue, select, shallowEqual);
+
+  return <button disabled={!canUndo}>Undo ({pending} pending, {running} running)</button>;
+}
+```
+
+**Selector stability.** The React adapter caches the selected value per `(store, snapshot, selector)`. A new selector reference makes the next read re-run it, so define selectors at module level or wrap them in `useCallback`. If a selector returns a fresh object or array, pass an `isEqual` (as above): without one, `Object.is` sees a new value every time and the component re-renders on every store change.
+
+### Vue 3
+
+```vue
+<script setup lang="ts">
+import { useCommandQueue, useHistory } from "editor-command-core/vue";
+import { history, queue } from "./editor";
+
+const canUndo = useHistory(history, (s) => s.canUndo);   // Readonly<ShallowRef<boolean>>
+const counts = useCommandQueue(
+  queue,
+  (s) => ({ pending: s.pendingCount, running: s.runningCount }),
+  (a, b) => a.pending === b.pending && a.running === b.running,
+);
+</script>
+
+<template>
+  <button :disabled="!canUndo">Undo ({{ counts.pending }} pending)</button>
+</template>
+```
+
+The selector runs on each notification, and the ref is only assigned when `isEqual(previous, next)` is `false`. The usual scope rules still apply.
+
+### Svelte
+
+```svelte
+<script lang="ts">
+  import { createCommandQueueStore, createHistoryStore } from "editor-command-core/svelte";
+  import { history, queue } from "./editor";
+
+  const canUndo = createHistoryStore(history, (s) => s.canUndo);
+  const counts = createCommandQueueStore(
+    queue,
+    (s) => ({ pending: s.pendingCount, running: s.runningCount }),
+    (a, b) => a.pending === b.pending && a.running === b.running,
+  );
+</script>
+
+<button disabled={!$canUndo}>Undo ({$counts.pending} pending)</button>
+```
+
+The store only calls its subscribers when `isEqual(previous, next)` is `false`; a new subscriber receives the current selected value immediately.
+
 ## Any other framework
 
 Every manager implements `ExternalStore`:
