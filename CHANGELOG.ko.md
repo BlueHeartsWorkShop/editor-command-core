@@ -1,4 +1,4 @@
-[English](./CHANGELOG.md) | **한국어**
+[English](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/CHANGELOG.md) | **한국어**
 
 # 변경 이력
 
@@ -7,6 +7,17 @@
 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따르며, 버전은 [Semantic Versioning](https://semver.org/lang/ko/)을 준수합니다.
 
 ## [Unreleased]
+
+## [0.1.3] - 2026-12-28
+
+### 추가
+
+- `p-queue`, `zundo`, `redux-undo`, `immer` 패치, `yjs`, `xstate`, 완성형 에디터(`tldraw`, `ProseMirror`, `Lexical`), 직접 조합(DIY)과 비교하는 영·한 비교 가이드(`docs/comparison.md`, `docs/comparison.ko.md`)를 추가하고 VitePress 사이드바에 반영했습니다.
+
+### 변경
+
+- `README.md`와 `README.ko.md`에 비교 요약 표와 `useExternalStoreWithStop`, `refresh()`, `dispose()` 항목을 추가하고, npmjs.com에서 링크가 깨지지 않도록 README·CHANGELOG의 모든 링크를 GitHub 절대 URL로 통일했습니다.
+- `docs/api*.md`의 롤백·복구 실패 시 `AggregateError` 및 `isDirty` 동작, `docs/guide*.md`의 `batchNotifications` 범위, `docs/releasing*.md`의 기존 태그 커밋 검증, `CONTRIBUTING.md`의 Node.js `>=20` 및 명령어 안내를 보강했습니다.
 
 ## [0.1.2] - 2026-12-28
 
@@ -41,7 +52,8 @@
 - 타입 선언을 포함한 ESM·CommonJS 빌드.
 - 영문·한국어 문서 사이트와 인터랙티브 데모.
 
-[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/BlueHeartsWorkShop/editor-command-core/releases/tag/v0.1.0

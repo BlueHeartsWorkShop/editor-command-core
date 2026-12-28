@@ -269,7 +269,7 @@ const unsubscribe = history.subscribe(() => {
 });
 ```
 
-Notifications are batched in a microtask. Only the queue can opt out, with `batchNotifications: false`.
+Notifications are batched in a microtask. Among the managers, only the queue exposes `batchNotifications: false` (custom `StoreEmitter` instances also accept it).
 
 ## Cleanup and `Symbol.dispose`
 
@@ -295,4 +295,5 @@ Every manager has `dispose()` and implements `Symbol.dispose`.
 
 - [Frameworks](./frameworks.md)
 - [Architecture](./architecture.md)
+- [Comparison](./comparison.md)
 - [API Reference](./api.md)

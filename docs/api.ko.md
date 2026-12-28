@@ -112,7 +112,7 @@ class HistoryManager implements DisposableStore<HistorySnapshot> {
 
 `clear()`는 아무것도 되돌리지 않고 두 스택을 비웁니다. dirty 문서는 dirty 상태로 남습니다. `dispose()` 이후의 `clear()`는 다른 변경 메서드처럼 reject됩니다.
 
-트랜잭션 콜백 안에서는 `tx`를 사용하세요. 그 안에서 매니저의 메서드를 동기적으로 호출하면 reject됩니다. `await` 이후의 호출은 외부 호출과 구분할 수 없어 트랜잭션 뒤에 대기하므로, 콜백 안에서 이를 await하면 끝나지 않습니다. 중첩 트랜잭션이 실행되는 동안 바깥 `tx`는 reject됩니다. await하거나 catch하지 않은 중첩 트랜잭션이 실패하면 바깥 트랜잭션도 롤백됩니다. 중첩 트랜잭션의 롤백 자체가 실패하면, 그 에러를 catch해도 바깥 트랜잭션은 reject되고 `isDirty`가 `true`가 됩니다.
+트랜잭션 콜백 안에서는 `tx`를 사용하세요. 그 안에서 매니저의 메서드를 동기적으로 호출하면 reject됩니다. `await` 이후의 호출은 외부 호출과 구분할 수 없어 트랜잭션 뒤에 대기하므로, 콜백 안에서 이를 await하면 끝나지 않습니다. 중첩 트랜잭션이 실행되는 동안 바깥 `tx`는 reject됩니다. await하거나 catch하지 않은 중첩 트랜잭션이 실패하면 바깥 트랜잭션도 롤백됩니다. 트랜잭션·`execute()` 롤백 또는 `undo()`/`redo()` 복구에 실패하면 `isDirty`가 `true`가 되며, 롤백 실패는 `AggregateError`로 reject됩니다(중첩 롤백 실패는 catch해도 바깥 트랜잭션이 reject됩니다).
 
 **커맨드 훅 안에서 매니저를 호출하지 마세요.** 커맨드의 `execute`, `undo`, `redo` 안에서 `history.execute()`, `undo()`, `redo()`, `transaction()`을 호출하고 그 Promise를 await하거나 return하면 직렬화 큐가 교착 상태에 빠집니다. 새 작업은 현재 작업을 기다리고, 현재 작업은 새 작업을 기다리기 때문입니다. 트랜잭션 안에서의 동기 호출은 교착 대신 reject됩니다.
 
@@ -186,7 +186,7 @@ class ToolsetManager<TToolId extends string, TContext = unknown>
 | 메서드 | `false` / `undefined`를 반환하는 경우 |
 | --- | --- |
 | `canTransitionTo` | 알 수 없는 도구, dispose됨, `transitions`에서 불허, `canActivate` 실패 |
-| `activate` | 훅 안에서 호출, 이미 유일한 활성 도구, `canTransitionTo` 실패 |
+| `activate` | 훅 안에서 호출, dispose됨, 이미 유일한 활성 도구, `canTransitionTo` 실패 |
 | `pushTemporary` | 훅 안에서 호출, dispose됨, 알 수 없는 도구, 이미 활성, `canActivate` 실패 |
 | `popTemporary` | 훅 안에서 호출, dispose됨, 스택이 비어 있음 |
 

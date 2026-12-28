@@ -4,7 +4,7 @@ Thanks for helping improve `editor-command-core`.
 
 ## Setup
 
-You need Node.js 22 or 24 and pnpm 12.
+You need Node.js 20, 22 or 24 (`>=20`) and pnpm 12.
 
 ```sh
 git clone https://github.com/BlueHeartsWorkShop/editor-command-core.git
@@ -20,7 +20,9 @@ pnpm install
 | `pnpm test:watch` | Run tests in watch mode |
 | `pnpm docs:dev` | Start the documentation site locally |
 | `pnpm docs:build` | Build the documentation site |
+| `pnpm docs:preview` | Preview the built documentation site |
 | `pnpm demo:dev` | Start the interactive demo |
+| `pnpm demo:build` | Build the interactive demo |
 
 ## Layout
 

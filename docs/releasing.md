@@ -39,8 +39,8 @@ Releases are published by `.github/workflows/release.yml` using npm [Trusted Pub
 5. Push a matching tag:
 
    ```sh
-   git tag v0.1.0
-   git push origin v0.1.0
+   git tag -a vX.Y.Z -m "Release vX.Y.Z"
+   git push origin vX.Y.Z
    ```
 
    Alternatively, run the **Release** workflow from `main` with `workflow_dispatch`. It creates the tag for you.
@@ -52,7 +52,7 @@ The workflow is split into two jobs so untrusted build/test dependencies never e
 1. **`build` job (`contents: read`):**
    - Installs dependencies, runs `pnpm check` and builds the docs.
    - Imports every entry point as ESM and CommonJS.
-   - Verifies that the tag matches `package.json` and that `HEAD` is an ancestor of `origin/main`.
+   - Verifies that the tag matches `package.json`, that any existing tag points to `HEAD`, and that `HEAD` is an ancestor of `origin/main`.
    - Packs the package tarball (`npm pack`) and uploads it as a build artifact.
 2. **`publish` job (`contents: write`, `id-token: write`, `environment: npm`):**
    - Downloads the packed tarball and publishes it with `--provenance --access public` (adding `--tag next` for prerelease versions containing `-`), or skips if that version is already on npm.

@@ -201,6 +201,7 @@ const snapshot = useHistory(history);
 | `markSaved()` | 현재 상태를 저장된 상태로 표시합니다(`isDirty`가 false). |
 | `clear()` | 두 스택을 비웁니다. |
 | `getSnapshot()` | `canUndo`, `canRedo`, `isDirty`, `isInTransaction`, `undoStack`, `redoStack` 등. |
+| `dispose()` | 이후 및 미시작 작업을 reject하고 리스너를 해제합니다. |
 
 트랜잭션 콜백 안에서는 `history`가 아니라 `tx`를 사용하세요. `history` 호출은 실행 중인 트랜잭션 뒤에 대기하므로, 콜백 안에서 await하면 교착 상태가 됩니다.
 
@@ -213,8 +214,10 @@ const snapshot = useHistory(history);
 | `activate(id)` | 기본 도구를 전환하고 임시 스택을 비웁니다. |
 | `pushTemporary(id)` / `popTemporary()` | 활성 도구를 일시 중단했다가 다시 재개합니다. |
 | `canTransitionTo(id)` / `getTool(id)` | 조회. |
+| `refresh()` | `context` 변경 후 `availableTools`를 재계산하고 구독자에게 알립니다. |
 | `bindShortcuts(target)` | `shortcut`과 `holdShortcut`을 바인딩하고 해제 함수를 반환합니다. 입력 가능한 필드는 무시합니다. |
 | `getSnapshot()` | `activeTool`, `baseTool`, `temporaryStack`, `isTemporary`, `availableTools`. |
+| `dispose()` | 단축키를 해제하고 리스너를 제거합니다. |
 
 도구 훅: `canActivate`, `onEnter`, `onExit`, `onSuspend`, `onResume`.
 
@@ -242,7 +245,7 @@ pnpm demo:build   # demo/dist에 정적 빌드
 | `Space` 누르고 있기 | 임시 팬 |
 | `Cmd/Ctrl+Z` | 실행 취소 |
 | `Cmd/Ctrl+Shift+Z`, `Cmd/Ctrl+Y` | 다시 실행 |
-| 방향키 / `Delete` | 포커스된 노드 이동·삭제 |
+| 방향키 (`Shift+방향키` 20px) / `Delete`, `Backspace` | 포커스된 노드 이동·삭제 |
 
 ## 다른 라이브러리와 비교
 

@@ -201,6 +201,7 @@ Options: `maxDepth` (Infinity), `mergeWindowMs` (500).
 | `markSaved()` | Marks the current state as saved (`isDirty` becomes false). |
 | `clear()` | Empties both stacks. |
 | `getSnapshot()` | `canUndo`, `canRedo`, `isDirty`, `isInTransaction`, `undoStack`, `redoStack`, and more. |
+| `dispose()` | Rejects later and not-yet-started operations and releases listeners. |
 
 Inside a transaction callback use `tx`, not `history`: a `history` call is queued behind the running transaction, so awaiting it there deadlocks.
 
@@ -213,8 +214,10 @@ Config: `initialTool`, `tools`, `context`, optional `transitions`.
 | `activate(id)` | Switches the base tool and clears the temporary stack. |
 | `pushTemporary(id)` / `popTemporary()` | Suspends the active tool, then resumes it. |
 | `canTransitionTo(id)` / `getTool(id)` | Queries. |
+| `refresh()` | Recomputes `availableTools` and notifies subscribers after `context` changes. |
 | `bindShortcuts(target)` | Binds `shortcut` and `holdShortcut`; returns an unbind function. Ignores editable fields. |
 | `getSnapshot()` | `activeTool`, `baseTool`, `temporaryStack`, `isTemporary`, `availableTools`. |
+| `dispose()` | Unbinds shortcuts and releases listeners. |
 
 Tool hooks: `canActivate`, `onEnter`, `onExit`, `onSuspend`, `onResume`.
 
@@ -242,7 +245,7 @@ pnpm demo:build   # static build in demo/dist
 | Hold `Space` | Temporary pan |
 | `Cmd/Ctrl+Z` | Undo |
 | `Cmd/Ctrl+Shift+Z`, `Cmd/Ctrl+Y` | Redo |
-| Arrow keys / `Delete` | Move or remove the focused node |
+| Arrow keys (`Shift+Arrow` 20px) / `Delete`, `Backspace` | Move or remove the focused node |
 
 ## How it compares
 

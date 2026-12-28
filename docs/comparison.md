@@ -13,7 +13,7 @@
 | Rendering / document model | Agnostic | Agnostic | Tied to store state | Plain JS / immutable state | Agnostic | Built-in canvas or rich-text model |
 | Priority async queue + coalescing | Built-in (`coalesceKey`, FIFO tie-break, `AbortSignal`) | Priority & `AbortSignal`; no built-in key coalescing | No | No | Actor mailboxes (no priority coalescing queue) | Domain-specific internal pipelines |
 | Undo/redo model | Async command pattern (`execute`/`undo`/`redo`) | No | State snapshots | Sync JSON-like patches | Custom | Domain-specific document transactions |
-| Nested transactions & rollback | Built-in (`tx.transaction`, `RollbackFailureError`) | No | No | Manual patch grouping | No | Built-in for own document model |
+| Nested transactions & rollback | Built-in (`tx.transaction`, rejects with `AggregateError` on rollback failure) | No | No | Manual patch grouping | No | Built-in for own document model |
 | Time-windowed command merging | Built-in (`mergeKey`, `mergeWindowMs`, `mergeWith`) | No | Throttling / equality filters | Manual patch squashing | No | Domain-specific |
 | Temporary tool stack (PDA/FSM) | Built-in (`pushTemporary`/`popTemporary`) | No | No | No | General statecharts (no built-in tool stack) | Built-in (for canvas editors like `tldraw`) |
 | Press & hold keyboard shortcuts | Built-in (`Space` hold, IME/editable/dead-key guards) | No | No | No | No | Built-in |
@@ -36,7 +36,7 @@ Snapshot middleware like `zundo` (for Zustand) and `redux-undo` (for Redux) reco
 `HistoryManager` takes the **command pattern** approach instead:
 
 - **Async & external side effects**: commands can run `async` work (e.g., WebGL/Canvas buffers, WebAssembly/Rust engines, IndexedDB, or remote asset handles) and define custom `undo()`/`redo()` logic.
-- **Atomic nested transactions**: `history.transaction()` and `tx.transaction()` automatically roll back applied commands in reverse order on failure, propagate `RollbackFailureError` across nested boundaries, and mark the history dirty (`isDirty = true`) if rollback fails.
+- **Atomic nested transactions**: `history.transaction()` and `tx.transaction()` automatically roll back applied commands in reverse order on failure, propagate rollback failures (`AggregateError`) across nested boundaries, and mark the history dirty (`isDirty = true`) if rollback fails.
 - **Time-windowed merging**: continuous drags or slider adjustments with the same `mergeKey` collapse into one undo step within `mergeWindowMs` (with flat merge chains that avoid deep call-stack growth).
 - **Framework- and store-independent**: works alongside Zustand, Redux, Pinia, plain classes, or non-JS engines.
 
@@ -75,4 +75,4 @@ Composing separate libraries gives you independent upgrades and full flexibility
 - **Single-user local history**: no built-in CRDT or OT conflict resolution for real-time multiplayer undo.
 - **No rate-limiting or full statecharts**: if you need interval-throttled queues or parallel hierarchical statecharts, `p-queue` or `xstate` will serve you better.
 
-[Guide](./guide.md) · [Architecture](./architecture.md) · [API Reference](./api.md)
+[Guide](./guide.md) · [Frameworks](./frameworks.md) · [Architecture](./architecture.md) · [API Reference](./api.md)

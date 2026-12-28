@@ -13,7 +13,7 @@
 | 렌더링 / 문서 모델 | 무관 (rendering-agnostic) | 무관 | 스토어 상태에 종속 | 일반 JS / 불변 상태 | 무관 | 자체 캔버스·리치 텍스트 모델 내장 |
 | 우선순위 비동기 큐 + 병합 | 내장 (`coalesceKey`, FIFO 동률, `AbortSignal`) | 우선순위·`AbortSignal` 지원, 키 병합 미내장 | 없음 | 없음 | 액터 메일박스 (우선순위 병합 큐 아님) | 도메인별 내부 파이프라인 |
 | Undo/redo 방식 | 비동기 커맨드 패턴 (`execute`/`undo`/`redo`) | 없음 | 상태 스냅샷 | 동기 JSON 유사 패치 | 직접 구현 | 자체 문서 트랜잭션 |
-| 중첩 트랜잭션 및 롤백 | 내장 (`tx.transaction`, `RollbackFailureError`) | 없음 | 없음 | 패치 수동 그룹화 | 없음 | 자체 문서 모델 내 내장 |
+| 중첩 트랜잭션 및 롤백 | 내장 (`tx.transaction`, 롤백 실패 시 `AggregateError`로 reject) | 없음 | 없음 | 패치 수동 그룹화 | 없음 | 자체 문서 모델 내 내장 |
 | 시간 창 기반 커맨드 병합 | 내장 (`mergeKey`, `mergeWindowMs`, `mergeWith`) | 없음 | 스로틀링 / 동등성 필터 | 패치 수동 압축 | 없음 | 도메인별 구현 |
 | 임시 도구 스택 (PDA/FSM) | 내장 (`pushTemporary`/`popTemporary`) | 없음 | 없음 | 없음 | 범용 스테이트차트 (도구 스택 미내장) | 내장 (`tldraw` 등 캔버스 에디터) |
 | 누름·홀드 단축키 바인딩 | 내장 (`Space` 홀드, IME/입력 필드/데드 키 가드) | 없음 | 없음 | 없음 | 없음 | 내장 |
@@ -36,7 +36,7 @@
 `HistoryManager`는 대신 **커맨드 패턴**을 택합니다.
 
 - **비동기 작업과 외부 부수 효과**: WebGL/Canvas 버퍼, WebAssembly/Rust 엔진, IndexedDB, 원격 리소스 핸들처럼 `async` 작업이 필요한 커맨드에 직접 `undo()`/`redo()` 로직을 정의할 수 있습니다.
-- **원자적 중첩 트랜잭션**: `history.transaction()`과 `tx.transaction()`은 실패 시 적용된 커맨드를 역순으로 자동 롤백하고, 중첩 경계 너머로 `RollbackFailureError`를 전파하며, 롤백에 실패하면 저장 상태를 오염 처리(`isDirty = true`)합니다.
+- **원자적 중첩 트랜잭션**: `history.transaction()`과 `tx.transaction()`은 실패 시 적용된 커맨드를 역순으로 자동 롤백하고, 중첩 경계 너머로 롤백 실패(`AggregateError`)를 전파하며, 롤백에 실패하면 저장 상태를 오염 처리(`isDirty = true`)합니다.
 - **시간 창 기반 병합**: 드래그나 슬라이더 조작처럼 같은 `mergeKey`를 가진 연속 커맨드를 `mergeWindowMs` 안에서 하나의 undo 단계로 합칩니다(깊은 호출 스택이 쌓이지 않는 평탄 병합 체인 사용).
 - **프레임워크·스토어 독립**: Zustand, Redux, Pinia, 일반 클래스, 비-JS 엔진 어느 쪽과도 함께 쓸 수 있습니다.
 
@@ -75,4 +75,4 @@
 - **단일 사용자 로컬 히스토리**: 실시간 멀티플레이어용 CRDT/OT 충돌 해결은 포함하지 않습니다.
 - **속도 제한·풀 스테이트차트 미포함**: 시간 간격 스로틀링 큐나 병렬·계층 스테이트차트가 필요하면 `p-queue`나 `xstate`가 더 적합합니다.
 
-[가이드](./guide.ko.md) · [아키텍처](./architecture.ko.md) · [API 레퍼런스](./api.ko.md)
+[가이드](./guide.ko.md) · [프레임워크](./frameworks.ko.md) · [아키텍처](./architecture.ko.md) · [API 레퍼런스](./api.ko.md)

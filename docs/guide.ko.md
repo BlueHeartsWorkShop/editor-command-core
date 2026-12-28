@@ -269,7 +269,7 @@ const unsubscribe = history.subscribe(() => {
 });
 ```
 
-알림은 microtask 단위로 묶입니다. 큐만 `batchNotifications: false`로 끌 수 있습니다.
+알림은 microtask 단위로 묶입니다. 매니저 중에서는 큐만 `batchNotifications: false` 옵션을 노출합니다(직접 생성한 `StoreEmitter`에서도 설정 가능).
 
 ## 정리와 `Symbol.dispose`
 
@@ -295,4 +295,5 @@ const unsubscribe = history.subscribe(() => {
 
 - [프레임워크](./frameworks.ko.md)
 - [아키텍처](./architecture.ko.md)
+- [비교](./comparison.ko.md)
 - [API 레퍼런스](./api.ko.md)

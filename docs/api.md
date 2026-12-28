@@ -112,7 +112,7 @@ class HistoryManager implements DisposableStore<HistorySnapshot> {
 
 `clear()` empties both stacks without undoing anything. A dirty document stays dirty. After `dispose()`, `clear()` rejects like the other mutators.
 
-Inside a transaction callback, use `tx`. Calling the manager's own methods synchronously there rejects. After an `await` such a call cannot be told apart from an outside caller, so it is queued behind the transaction: awaiting it inside the callback never settles. While a nested transaction runs, the outer `tx` rejects. A failed nested transaction that was never awaited or caught rolls back the outer one. If a nested rollback itself fails, the outer transaction rejects even when you catch that error, and `isDirty` becomes `true`.
+Inside a transaction callback, use `tx`. Calling the manager's own methods synchronously there rejects. After an `await` such a call cannot be told apart from an outside caller, so it is queued behind the transaction: awaiting it inside the callback never settles. While a nested transaction runs, the outer `tx` rejects. A failed nested transaction that was never awaited or caught rolls back the outer one. If rollback or recovery fails — in a transaction, a failed `execute()`, or a failed `undo()`/`redo()` — `isDirty` becomes `true` (and rollback failures reject with `AggregateError`; nested rollback failures still reject the outer transaction even when caught).
 
 **Do not call the manager from a command hook.** Calling `history.execute()`, `undo()`, `redo()` or `transaction()` from inside a command's `execute`, `undo` or `redo` and awaiting or returning that promise deadlocks the serialized queue: the new operation waits for the current one, which waits for the new one. Inside a transaction, a synchronous call rejects instead.
 
@@ -186,7 +186,7 @@ The constructor throws on duplicate tool ids or an unknown `initialTool`, and ca
 | Method | Returns `false` / `undefined` when |
 | --- | --- |
 | `canTransitionTo` | Unknown tool, disposed, disallowed by `transitions`, or `canActivate` fails |
-| `activate` | Called from a hook, already the only active tool, or `canTransitionTo` fails |
+| `activate` | Called from a hook, disposed, already the only active tool, or `canTransitionTo` fails |
 | `pushTemporary` | Called from a hook, disposed, unknown, already active, or `canActivate` fails |
 | `popTemporary` | Called from a hook, disposed, or the stack is empty |
 
