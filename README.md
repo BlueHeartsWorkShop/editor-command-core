@@ -301,6 +301,13 @@ See the full [Comparison](https://github.com/BlueHeartsWorkShop/editor-command-c
 - [Contributing](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/CONTRIBUTING.md)
 - [Security](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/SECURITY.md)
 
+
+## Engineering Note
+
+Read the full architecture deep dive and design trade-offs on the engineering blog:
+
+- [Command Pipeline, Nested Transaction Rollback, and PDA Tool Stack](https://blueheartsworkshop.github.io/notes/editor-command-core-architecture.html)
+
 ## License
 
 [MIT](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/LICENSE) — BlueHeartsWorkShop
