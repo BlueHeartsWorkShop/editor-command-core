@@ -8,6 +8,20 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+### 수정
+
+- **PriorityCommandQueue**: 동기 링 버퍼 기록(`appendEvent`)과 이벤트 리스너 전달(`emitEvent`)을 분리하고 상태·링 버퍼 갱신 이후에 `invalidate()`를 호출하도록 수정해, `batchNotifications: false` 환경의 `recentEvents` 누락과 중복 알림을 제거했습니다.
+- **HistoryManager**: `commit()`의 분기 퇴출(branch eviction) 중 재진입 `dispose()`가 발생할 때 지연 깊이 퇴출과 남은 redo 항목을 `"dispose"` 사유로 한 번만 정리하고 해제 이후 이벤트를 발생시키지 않도록 보강했습니다.
+
+### 문서 및 테스트
+
+- `docs/architecture*.md`와 `docs/api*.md`에서 `PriorityCommandQueue`와 `HistoryManager` 모두 lazy `StoreEmitter`를 사용하도록(`ToolsetManager`만 eager) 바로잡고 `invalidate()` 설명을 갱신했습니다.
+- `docs/architecture*.md`와 `CHANGELOG*.md`에서 `ToolsetManager.bindShortcuts`가 공용 단축키 헬퍼를 재사용하면서 자체 키보드/포커스 리스너 루프를 유지한다고 명확히 기술했습니다.
+- `SECURITY.md` 지원 버전 표에 `0.2.x`를 추가했습니다.
+- `RT-01`, `RT-02`, `IndexedBinaryHeap.clear()`/`toArray()`, `EditorCore` 인스턴스 설정 및 `dispose()` 에러 집계, React 어댑터 커스텀 `isEqual`·스토어 교체, `onEvent`/`onEvict`/`command.dispose` 에러 격리 단위 테스트를 추가했습니다.
+
 ## [0.2.0] - 2026-12-28
 
 ### 추가
@@ -24,8 +38,8 @@
 ### 변경
 
 - `PriorityCommandQueue`가 대기 커맨드를 `IndexedBinaryHeap`에 보관하므로 병합·취소 시 큐 전체를 탐색하지 않으며, 이벤트 로그는 고정 크기 O(1) 링 버퍼에 보관합니다.
-- `PriorityCommandQueue`가 lazy `StoreEmitter`를 사용합니다. 스냅샷은 `getSnapshot()` 호출 또는 알림이 리스너에 도달할 때 다시 만들어집니다.
-- `ToolsetManager.bindShortcuts`가 공용 단축키 엔진에 위임합니다.
+- `PriorityCommandQueue`와 `HistoryManager`가 lazy `StoreEmitter`를 사용합니다. 스냅샷은 `getSnapshot()` 호출 또는 알림이 리스너에 도달할 때 다시 만들어집니다.
+- `ToolsetManager.bindShortcuts`는 공용 단축키 파싱·매칭·대상 판별 헬퍼를 재사용하면서 임시 도구 프레임과 지연 해제를 위한 자체 리스너 루프를 유지합니다.
 - `ToolsetManager`가 훅 에러 때만이 아니라 모든 `activate`, `pushTemporary`, `popTemporary` 이후 스냅샷을 갱신합니다.
 - README, CHANGELOG, 가이드, API 레퍼런스, 아키텍처, 프레임워크, 비교, 인덱스 문서(영·한)를 v0.2.0에 맞게 갱신했습니다.
 
@@ -80,7 +94,8 @@
 - 타입 선언을 포함한 ESM·CommonJS 빌드.
 - 영문·한국어 문서 사이트와 인터랙티브 데모.
 
-[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.1...v0.1.2

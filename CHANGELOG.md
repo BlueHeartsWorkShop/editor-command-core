@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+### Fixed
+
+- **PriorityCommandQueue**: Split synchronous ring-buffer append from event listener dispatch and invalidate after state + ring-buffer updates, eliminating stale/missing `recentEvents` snapshots and duplicate notifications under `batchNotifications: false`.
+- **HistoryManager**: Guard `commit()` against re-entrant `dispose()` during branch eviction so deferred depth evictions and remaining redo entries are cleaned up once with `"dispose"` and never emit post-dispose events.
+
+### Docs & Tests
+
+- Corrected `docs/architecture*.md` and `docs/api*.md` to note that both `PriorityCommandQueue` and `HistoryManager` use lazy `StoreEmitter`s (only `ToolsetManager` is eager), and updated `invalidate()` descriptions.
+- Clarified in `docs/architecture*.md` and `CHANGELOG*.md` that `ToolsetManager.bindShortcuts` reuses the shared shortcut helpers while keeping its own keyboard/focus listener loop.
+- Added `0.2.x` to supported versions in `SECURITY.md`.
+- Added unit tests for `RT-01`, `RT-02`, `IndexedBinaryHeap.clear()`/`toArray()`, `EditorCore` instance config and dispose error aggregation, React adapter custom `isEqual` and store swaps, and error isolation across `onEvent`, `onEvict`, and `command.dispose`.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added
@@ -24,8 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - `PriorityCommandQueue` keeps pending commands in an `IndexedBinaryHeap`, so coalescing and cancellation no longer scan the queue, and keeps its event log in a fixed-size O(1) ring buffer.
-- `PriorityCommandQueue` uses a lazy `StoreEmitter`: snapshots are rebuilt on `getSnapshot()` or when a notification reaches a listener.
-- `ToolsetManager.bindShortcuts` delegates to the shared shortcut engine.
+- `PriorityCommandQueue` and `HistoryManager` use lazy `StoreEmitter`s: snapshots are rebuilt on `getSnapshot()` or when a notification reaches a listener.
+- `ToolsetManager.bindShortcuts` reuses the shared shortcut parsing, matching and target helpers while keeping its own listener loop for temporary-tool frames and deferred releases.
 - `ToolsetManager` refreshes its snapshot after every `activate`, `pushTemporary` and `popTemporary`, not only after hook errors.
 - Updated the README, CHANGELOG, guide, API reference, architecture, frameworks, comparison and index pages (English and Korean) for v0.2.0.
 
@@ -80,7 +94,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - ESM and CommonJS builds with type declarations.
 - Bilingual (English/Korean) documentation site and interactive demo.
 
-[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.1...v0.1.2

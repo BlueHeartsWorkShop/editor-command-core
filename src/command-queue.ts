@@ -201,8 +201,9 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
       this.pending.set(entry.heapKey, entry);
       this.pendingByCoalesceKey.set(entry.coalesceKey!, entry);
       const error = new CommandCoalescedError(superseded.id);
+      const coalescedEvent = this.appendEvent(superseded, "coalesced", error);
       this.store.invalidate();
-      this.record(superseded, "coalesced", error);
+      this.emitEvent(coalescedEvent);
       superseded.detachSignal?.();
       superseded.reject(error);
     } else {
@@ -211,9 +212,10 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
         this.pendingByCoalesceKey.set(entry.coalesceKey, entry);
       }
     }
-    this.store.invalidate();
     if (entry.status === "queued") {
-      this.record(entry, "queued");
+      const queuedEvent = this.appendEvent(entry, "queued");
+      this.store.invalidate();
+      this.emitEvent(queuedEvent);
     }
     this.schedulePump();
     return { id, promise, cancel };
@@ -277,7 +279,7 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
     this.pendingByCoalesceKey.clear();
     for (const entry of entries) {
       try {
-        this.abortEntry(entry, reason);
+        this.abortEntry(entry, reason, false);
       } catch (error) {
         errors.push(error);
       }
@@ -314,33 +316,44 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
         }
         this.running.add(entry);
         entry.startedAt = Date.now();
-        this.record(entry, "running");
+        const runningEvent = this.appendEvent(entry, "running");
+        this.store.invalidate();
+        this.emitEvent(runningEvent);
         void this.run(entry);
       }
     });
   }
 
   private async run(entry: QueueEntry): Promise<void> {
+    let invalidated = false;
     try {
       if (entry.status === "cancelled") return;
       const resolve = await entry.execute(entry.controller.signal);
       if (entry.status === "running") {
+        entry.detachSignal?.();
+        this.running.delete(entry);
         this.completedCount++;
+        const event = this.appendEvent(entry, "completed");
         this.store.invalidate();
-        this.record(entry, "completed");
+        invalidated = true;
+        this.emitEvent(event);
         resolve();
       }
     } catch (error) {
       if (entry.status === "running") {
+        entry.detachSignal?.();
+        this.running.delete(entry);
         this.failedCount++;
+        const event = this.appendEvent(entry, "failed", error);
         this.store.invalidate();
-        this.record(entry, "failed", error);
+        invalidated = true;
+        this.emitEvent(event);
         entry.reject(error);
       }
     } finally {
       entry.detachSignal?.();
       this.running.delete(entry);
-      this.store.invalidate();
+      if (!invalidated) this.store.invalidate();
       this.resolveDrains();
       this.schedulePump();
     }
@@ -356,33 +369,32 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
       }
     }
     try {
-      this.abortEntry(entry, reason);
+      this.abortEntry(entry, reason, true);
     } finally {
-      this.store.invalidate();
       this.resolveDrains();
     }
   }
 
-  private abortEntry(entry: QueueEntry, reason?: unknown): void {
+  private abortEntry(entry: QueueEntry, reason?: unknown, notify = true): void {
     if (entry.status !== "queued" && entry.status !== "running") return;
     const error = new CommandCancelledError(entry.id, reason);
     this.cancelledCount++;
-    this.store.invalidate();
-    this.record(entry, "cancelled", error);
+    const event = this.appendEvent(entry, "cancelled", error);
+    if (notify) this.store.invalidate();
+    this.emitEvent(event);
     entry.detachSignal?.();
     // Reject first: a non-standard abort() that throws must not leave the handle pending.
     entry.reject(error);
     entry.controller.abort(reason);
   }
 
-  private record(entry: QueueEntry, status: CommandExecutionEvent["status"], error?: unknown): void {
+  private appendEvent(
+    entry: QueueEntry,
+    status: CommandExecutionEvent["status"],
+    error?: unknown,
+  ): CommandExecutionEvent | undefined {
     entry.status = status;
-    // A single "running" notification that already reflects the ring buffer update.
-    const notifyRunning = status === "running";
-    if (this.maxEventLog === 0 && this.eventListeners.size === 0) {
-      if (notifyRunning) this.store.invalidate();
-      return;
-    }
+    if (this.maxEventLog === 0 && this.eventListeners.size === 0) return undefined;
     const timestamp = Date.now();
     const event: CommandExecutionEvent = Object.freeze({
       id: entry.id,
@@ -403,7 +415,11 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
         this.eventHead = (this.eventHead + 1) % this.maxEventLog;
       }
     }
-    if (notifyRunning) this.store.invalidate();
+    return event;
+  }
+
+  private emitEvent(event: CommandExecutionEvent | undefined): void {
+    if (!event) return;
     for (const listener of [...this.eventListeners]) {
       if (!this.eventListeners.has(listener)) continue;
       try {

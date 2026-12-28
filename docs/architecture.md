@@ -5,7 +5,7 @@
 ```text
 IndexedBinaryHeap ──▶ PriorityCommandQueue ─┐
                          HistoryManager ────┼─▶ StoreEmitter ──▶ ExternalStore ──▶ adapters
-                         ToolsetManager ────┘   (lazy: queue)
+                         ToolsetManager ────┘   (lazy: queue, history)
                               ▲  shortcuts (bindShortcuts)
                     EditorCore (optional facade over all three)
 ```
@@ -96,13 +96,13 @@ The queue's `recentEvents` log is a fixed-size ring buffer (`maxEventLog` slots,
 
 ## Lazy StoreEmitter (v0.2.0)
 
-`StoreEmitter` takes `boolean | StoreEmitterOptions` (`batchNotifications`, `lazy`). In lazy mode, `invalidate()` only marks the snapshot dirty and schedules a notification. The snapshot is rebuilt when someone calls `getSnapshot()`, or when the flush reaches at least one listener. With no subscribers and no reads, a burst of queue activity builds no snapshots at all. A flush skips listeners if the rebuilt snapshot is identical to the last one notified. `PriorityCommandQueue` is lazy; `HistoryManager` and `ToolsetManager` are eager.
+`StoreEmitter` takes `boolean | StoreEmitterOptions` (`batchNotifications`, `lazy`). In lazy mode, `invalidate()` only marks the snapshot dirty and schedules a notification. The snapshot is rebuilt when someone calls `getSnapshot()`, or when the flush reaches at least one listener. With no subscribers and no reads, a burst of queue activity builds no snapshots at all. A flush skips listeners if the rebuilt snapshot is identical to the last one notified. `PriorityCommandQueue` and `HistoryManager` are lazy; `ToolsetManager` is eager.
 
 Referential stability is unchanged: between changes `getSnapshot()` returns the same frozen object.
 
 ## Shortcut engine (v0.2.0)
 
-Key handling lives in a standalone module: `parseShortcut`, `matchesShortcut`, `bindShortcuts` and the target helpers. `ToolsetManager.bindShortcuts` only maps tool definitions to `ShortcutBinding`s and delegates. Press bindings fire `onPress` on keydown. Hold bindings fire `onHoldStart` on keydown and `onHoldEnd` once on keyup, blur/focusout or unbind, even if the key is released while `onHoldStart` is still running.
+Key handling helpers live in a standalone module: `parseShortcut`, `matchesShortcut`, `bindShortcuts` and the target helpers. `ToolsetManager.bindShortcuts` reuses `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget` and `getOwnerWindow` from that module, and implements its own keyboard/focus listener loop to coordinate temporary-tool frames and deferred releases with the manager's `busy` flag. Press bindings fire `onPress` on keydown. Hold bindings fire `onHoldStart` on keydown and `onHoldEnd` once on keyup, blur/focusout or unbind, even if the key is released while `onHoldStart` is still running.
 
 ## EditorCore facade (v0.2.0)
 
@@ -131,7 +131,7 @@ On `dispose()`, each manager emits its final `dispose` event (history and toolse
 
 ## Notifications and snapshots
 
-State changes call `invalidate()`, which builds a new frozen snapshot **synchronously** and schedules one microtask to notify listeners.
+State changes call `invalidate()`, which schedules a microtask to notify listeners (in eager mode, used by `ToolsetManager`, the new frozen snapshot is built synchronously; in lazy mode, used by `PriorityCommandQueue` and `HistoryManager`, it is rebuilt on `getSnapshot()` or when flushing to active listeners).
 
 - `getSnapshot()` is current immediately after a change.
 - Several changes in one tick produce one notification.

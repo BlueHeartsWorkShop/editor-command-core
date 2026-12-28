@@ -374,14 +374,14 @@ class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
   constructor(readSnapshot: () => TSnapshot, options?: boolean | StoreEmitterOptions);
   getSnapshot(): TSnapshot;
   subscribe(listener: StoreListener): Unsubscribe;
-  invalidate(): void;  // re-read the snapshot and notify
+  invalidate(): void;  // mark dirty (lazy) or re-read (eager), then notify
   flush(): void;       // deliver a pending notification now
   dispose(): void;
   [Symbol.dispose](): void;
 }
 ```
 
-`StoreEmitter` accepts `options: boolean | StoreEmitterOptions` (default `true`, meaning `batchNotifications`). With `lazy: true`, `invalidate()` only marks the snapshot dirty; it is recomputed on `getSnapshot()` or when a notification is flushed to active listeners. `PriorityCommandQueue` uses a lazy emitter.
+`StoreEmitter` accepts `options: boolean | StoreEmitterOptions` (default `true`, meaning `batchNotifications`). With `lazy: true`, `invalidate()` only marks the snapshot dirty; it is recomputed on `getSnapshot()` or when a notification is flushed to active listeners. `PriorityCommandQueue` and `HistoryManager` use lazy emitters.
 
 ## BinaryHeap
 

@@ -373,14 +373,14 @@ class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
   constructor(readSnapshot: () => TSnapshot, options?: boolean | StoreEmitterOptions);
   getSnapshot(): TSnapshot;
   subscribe(listener: StoreListener): Unsubscribe;
-  invalidate(): void;  // 스냅샷을 다시 읽고 알림
+  invalidate(): void;  // dirty 표시(lazy) 또는 스냅샷 재계산(eager) 후 알림
   flush(): void;       // 대기 중인 알림을 즉시 전달
   dispose(): void;
   [Symbol.dispose](): void;
 }
 ```
 
-`StoreEmitter`는 `options: boolean | StoreEmitterOptions`를 받습니다(기본값 `true`, 즉 `batchNotifications`). `lazy: true`이면 `invalidate()`는 스냅샷을 dirty로 표시만 하고, `getSnapshot()` 호출 또는 활성 리스너로의 알림 flush 시점에 다시 계산합니다. `PriorityCommandQueue`는 lazy emitter를 사용합니다.
+`StoreEmitter`는 `options: boolean | StoreEmitterOptions`를 받습니다(기본값 `true`, 즉 `batchNotifications`). `lazy: true`이면 `invalidate()`는 스냅샷을 dirty로 표시만 하고, `getSnapshot()` 호출 또는 활성 리스너로의 알림 flush 시점에 다시 계산합니다. `PriorityCommandQueue`와 `HistoryManager`는 lazy emitter를 사용합니다.
 
 ## BinaryHeap
 

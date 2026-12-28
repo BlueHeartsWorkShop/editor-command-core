@@ -5,7 +5,7 @@
 ```text
 IndexedBinaryHeap ──▶ PriorityCommandQueue ─┐
                          HistoryManager ────┼─▶ StoreEmitter ──▶ ExternalStore ──▶ adapters
-                         ToolsetManager ────┘   (lazy: queue)
+                         ToolsetManager ────┘   (lazy: queue, history)
                               ▲  shortcuts (bindShortcuts)
                     EditorCore (optional facade over all three)
 ```
@@ -98,13 +98,13 @@ queued ──▶ running ──▶ completed
 
 ## 지연(lazy) StoreEmitter (v0.2.0)
 
-`StoreEmitter`는 `boolean | StoreEmitterOptions`(`batchNotifications`, `lazy`)를 받습니다. lazy 모드에서 `invalidate()`는 스냅샷을 dirty로 표시하고 알림만 예약합니다. 스냅샷은 `getSnapshot()` 호출 시, 또는 flush가 리스너에게 도달할 때 다시 만들어집니다. 구독자도 읽기도 없으면 큐에 활동이 몰려도 스냅샷을 전혀 만들지 않습니다. 다시 만든 스냅샷이 마지막으로 알린 것과 동일하면 flush는 리스너를 호출하지 않습니다. `PriorityCommandQueue`는 lazy이고 `HistoryManager`, `ToolsetManager`는 즉시(eager) 방식입니다.
+`StoreEmitter`는 `boolean | StoreEmitterOptions`(`batchNotifications`, `lazy`)를 받습니다. lazy 모드에서 `invalidate()`는 스냅샷을 dirty로 표시하고 알림만 예약합니다. 스냅샷은 `getSnapshot()` 호출 시, 또는 flush가 리스너에게 도달할 때 다시 만들어집니다. 구독자도 읽기도 없으면 큐에 활동이 몰려도 스냅샷을 전혀 만들지 않습니다. 다시 만든 스냅샷이 마지막으로 알린 것과 동일하면 flush는 리스너를 호출하지 않습니다. `PriorityCommandQueue`와 `HistoryManager`는 lazy이고 `ToolsetManager`는 즉시(eager) 방식입니다.
 
 참조 안정성은 그대로입니다. 변경 사이에는 `getSnapshot()`이 같은 동결 객체를 반환합니다.
 
 ## 단축키 엔진 (v0.2.0)
 
-키 처리는 독립 모듈에 있습니다: `parseShortcut`, `matchesShortcut`, `bindShortcuts`와 대상 판별 헬퍼. `ToolsetManager.bindShortcuts`는 도구 정의를 `ShortcutBinding`으로 바꿔 위임할 뿐입니다. press 바인딩은 keydown에서 `onPress`를 호출합니다. hold 바인딩은 keydown에서 `onHoldStart`, keyup·blur/focusout·unbind 시 `onHoldEnd`를 정확히 한 번 호출하며, `onHoldStart` 실행 중에 키를 놓아도 마찬가지입니다.
+키 처리 헬퍼는 독립 모듈에 있습니다: `parseShortcut`, `matchesShortcut`, `bindShortcuts`와 대상 판별 헬퍼. `ToolsetManager.bindShortcuts`는 이 모듈의 `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget`, `getOwnerWindow` 헬퍼를 재사용하되, 임시 도구 프레임과 지연 해제를 매니저의 `busy` 플래그와 조율하기 위해 자체 키보드/포커스 리스너 루프를 구현합니다. press 바인딩은 keydown에서 `onPress`를 호출합니다. hold 바인딩은 keydown에서 `onHoldStart`, keyup·blur/focusout·unbind 시 `onHoldEnd`를 정확히 한 번 호출하며, `onHoldStart` 실행 중에 키를 놓아도 마찬가지입니다.
 
 ## EditorCore 퍼사드 (v0.2.0)
 
@@ -133,7 +133,7 @@ dispose(): toolset ▶ queue ▶ history
 
 ## 알림과 스냅샷
 
-상태가 바뀌면 `invalidate()`가 새로 동결한 스냅샷을 **동기적으로** 만들고, 리스너에게 알릴 microtask 하나를 예약합니다.
+상태가 바뀌면 `invalidate()`가 리스너에게 알릴 microtask 하나를 예약합니다(eager 모드인 `ToolsetManager`는 동결 스냅샷을 동기적으로 만들고, lazy 모드인 `PriorityCommandQueue`와 `HistoryManager`는 `getSnapshot()` 호출 또는 활성 리스너 flush 시점에 다시 만듭니다).
 
 - 변경 직후의 `getSnapshot()`은 항상 최신입니다.
 - 같은 tick의 여러 변경은 알림 한 번으로 묶입니다.

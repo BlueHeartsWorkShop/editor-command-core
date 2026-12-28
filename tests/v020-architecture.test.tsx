@@ -802,3 +802,273 @@ describe("v0.2.0 redteam re-audit regressions (NEW-1..NEW-9)", () => {
     expect(calls).toEqual(["c1.exec"]);
   });
 });
+
+describe("R1 red-team regressions (RT-01, RT-02, TST-01)", () => {
+  const noop = { execute: () => {}, undo: () => {} };
+
+  it("RT-01: batchNotifications: false emits single notification per transition with fresh recentEvents", async () => {
+    const q = new PriorityCommandQueue({ batchNotifications: false, autoStart: false });
+    const snapshots: { pending: number; running: number; completed: number; failed: number; cancelled: number; lastStatus?: string }[] = [];
+    q.subscribe(() => {
+      const s = q.getSnapshot();
+      snapshots.push({
+        pending: s.pendingCount,
+        running: s.runningCount,
+        completed: s.completedCount,
+        failed: s.failedCount,
+        cancelled: s.cancelledCount,
+        lastStatus: s.recentEvents.at(-1)?.status,
+      });
+    });
+
+    const h1 = q.enqueue({ id: "c1", coalesceKey: "k", execute: async () => 1 });
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]).toMatchObject({ pending: 1, lastStatus: "queued" });
+
+    // Coalesce emits coalesced then queued, each with recentEvents populated
+    const h2 = q.enqueue({ id: "c2", coalesceKey: "k", execute: async () => 2 });
+    await expect(h1.promise).rejects.toThrow();
+    expect(snapshots.slice(1).map((s) => s.lastStatus)).toEqual(["coalesced", "queued"]);
+
+    const countBeforeResume = snapshots.length;
+    q.resume();
+    await h2.promise;
+    // resume (queued) -> running -> completed (NO duplicate running=0 extra notification)
+    const afterResume = snapshots.slice(countBeforeResume);
+    expect(afterResume.map((s) => s.lastStatus)).toEqual(["queued", "running", "completed"]);
+    expect(afterResume.at(-1)).toMatchObject({ running: 0, completed: 1, lastStatus: "completed" });
+
+    // Failed command: single notification with failedCount=1, runningCount=0, lastStatus="failed"
+    const countBeforeFail = snapshots.length;
+    const hFail = q.enqueue({ id: "f1", execute: async () => { throw new Error("boom"); } });
+    await expect(hFail.promise).rejects.toThrow("boom");
+    const afterFail = snapshots.slice(countBeforeFail);
+    expect(afterFail.at(-1)).toMatchObject({ running: 0, failed: 1, lastStatus: "failed" });
+    expect(afterFail.filter((s) => s.lastStatus === "failed")).toHaveLength(1);
+
+    // Cancelled pending command: single notification with cancelledCount=1, pendingCount=0, lastStatus="cancelled"
+    q.pause();
+    const hCancel = q.enqueue({ id: "x1", execute: async () => 3 });
+    const countBeforeCancel = snapshots.length;
+    hCancel.cancel("stop");
+    await expect(hCancel.promise).rejects.toThrow();
+    const afterCancel = snapshots.slice(countBeforeCancel);
+    expect(afterCancel).toHaveLength(1);
+    expect(afterCancel[0]).toMatchObject({ pending: 0, cancelled: 1, lastStatus: "cancelled" });
+
+    q.dispose();
+  });
+
+  it("RT-02: branch eviction disposing manager cleans remaining redo entries as dispose once without post-dispose events", async () => {
+    // Multiple redo entries: first branch eviction triggers dispose()
+    {
+      const evicted: string[] = [];
+      const events: string[] = [];
+      const h = new HistoryManager({
+        maxDepth: 3,
+        onEvict: (c, r) => {
+          evicted.push(`${c.label}:${r}`);
+          if (r === "branch") h.dispose();
+        },
+      });
+      h.onEvent((e) => {
+        events.push(e.type === "evict" ? `evict:${e.meta.label}:${e.reason}` : e.type);
+      });
+      await h.execute({ label: "a", ...noop });
+      await h.execute({ label: "b", ...noop });
+      await h.undo(); // undo: [a], redo: [b]
+      await h.undo(); // undo: [], redo: [b, a]
+      await h.execute({ label: "c", ...noop }); // discards redo [b, a]; "b:branch" triggers dispose()
+
+      // "c" was on undoStack when dispose() ran -> c:dispose
+      // "a" was still in discardedRedo after dispose() -> a:dispose (not a:branch, no post-dispose event)
+      expect(evicted).toContain("b:branch");
+      expect(evicted.filter((e) => e === "c:dispose")).toHaveLength(1);
+      expect(evicted.filter((e) => e === "a:dispose")).toHaveLength(1);
+      expect(evicted).not.toContain("a:branch");
+      const disposeIdx = events.indexOf("dispose");
+      expect(disposeIdx).toBeGreaterThan(-1);
+      expect(events.slice(disposeIdx + 1)).toEqual([]);
+      expect(h.getSnapshot().undoCount).toBe(0);
+      expect(h.getSnapshot().redoCount).toBe(0);
+    }
+
+    // maxDepth 0 with normal execute emits execute then depth eviction
+    {
+      const evicted: string[] = [];
+      const h = new HistoryManager({
+        maxDepth: 0,
+        onEvict: (c, r) => evicted.push(`${c.label}:${r}`),
+      });
+      await h.execute({ label: "a", ...noop });
+      h.dispose();
+      expect(evicted).toEqual(["a:depth"]);
+    }
+  });
+
+  it("TST-01: IndexedBinaryHeap clear() and toArray()", () => {
+    const heap = new IndexedBinaryHeap<string, number>((a, b) => a - b);
+    heap.set("a", 3);
+    heap.set("b", 1);
+    heap.set("c", 2);
+    expect(heap.toArray().sort((a, b) => a - b)).toEqual([1, 2, 3]);
+    heap.clear();
+    expect(heap.size).toBe(0);
+    expect(heap.isEmpty).toBe(true);
+    expect(heap.peek()).toBeUndefined();
+    expect(heap.has("a")).toBe(false);
+    expect(heap.toArray()).toEqual([]);
+  });
+
+  it("TST-01: EditorCore accepts existing instances and aggregates dispose errors", () => {
+    const err1 = new Error("toolset-dispose-fail");
+    const err2 = new Error("queue-dispose-fail");
+
+    const customQueue = new PriorityCommandQueue();
+    const customHistory = new HistoryManager();
+    const customToolset = new ToolsetManager({
+      initialTool: "select",
+      context: undefined,
+      tools: [{ id: "select" }],
+    });
+
+    const core = createEditorCore({
+      queue: customQueue,
+      history: customHistory,
+      toolset: customToolset,
+    });
+    expect(core.queue).toBe(customQueue);
+    expect(core.history).toBe(customHistory);
+    expect(core.toolset).toBe(customToolset);
+
+    // Single error is rethrown as-is
+    const origToolsetDispose = customToolset.dispose.bind(customToolset);
+    customToolset.dispose = () => {
+      origToolsetDispose();
+      throw err1;
+    };
+    expect(() => core.dispose()).toThrow(err1);
+
+    // Multiple errors are aggregated into AggregateError
+    const q2 = new PriorityCommandQueue();
+    const h2 = new HistoryManager();
+    const t2 = new ToolsetManager({
+      initialTool: "select",
+      context: undefined,
+      tools: [{ id: "select" }],
+    });
+    const origQ2Dispose = q2.dispose.bind(q2);
+    const origT2Dispose = t2.dispose.bind(t2);
+    t2.dispose = () => { origT2Dispose(); throw err1; };
+    q2.dispose = () => { origQ2Dispose(); throw err2; };
+    const core2 = createEditorCore({ queue: q2, history: h2, toolset: t2 });
+
+    let caught: unknown;
+    try {
+      core2.dispose();
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(AggregateError);
+    expect((caught as AggregateError).errors).toEqual([err1, err2]);
+    // Idempotent after disposal
+    expect(() => core2.dispose()).not.toThrow();
+  });
+
+  it("TST-01: React adapter honors custom isEqual and handles store swaps", async () => {
+    const h1 = new HistoryManager();
+    const h2 = new HistoryManager();
+    let renders = 0;
+
+    function Probe({ store }: { store: HistoryManager }) {
+      renders++;
+      const state = useReactHistory(
+        store,
+        (s) => ({ undoCount: s.undoCount, parity: s.undoCount % 2 }),
+        (a, b) => a.parity === b.parity,
+      );
+      return <span data-testid="val">{state.undoCount}:{state.parity}</span>;
+    }
+
+    const { rerender } = render(<Probe store={h1} />);
+    expect(screen.getByTestId("val").textContent).toBe("0:0");
+    const r0 = renders;
+
+    // 0 -> 1 changes parity (re-renders)
+    await act(async () => {
+      await h1.execute({ label: "1", ...noop });
+      await flushMicrotasks();
+    });
+    expect(screen.getByTestId("val").textContent).toBe("1:1");
+    expect(renders).toBeGreaterThan(r0);
+    const r1 = renders;
+
+    // 1 -> 2 changes parity (re-renders)
+    await act(async () => {
+      await h1.execute({ label: "2", ...noop });
+      await flushMicrotasks();
+    });
+    expect(screen.getByTestId("val").textContent).toBe("2:0");
+    expect(renders).toBeGreaterThan(r1);
+
+    // Swap store to h2 (undoCount=0, parity=0 -> still renders because store prop changed)
+    rerender(<Probe store={h2} />);
+    await act(async () => {
+      await h2.execute({ label: "h2-1", ...noop });
+      await flushMicrotasks();
+    });
+    expect(screen.getByTestId("val").textContent).toBe("1:1");
+
+    h1.dispose();
+    h2.dispose();
+  });
+
+  it("TST-01: isolates errors thrown by onEvent, onEvict, and command.dispose", async () => {
+    const reported: unknown[] = [];
+    const origReportError = (globalThis as { reportError?: (e: unknown) => void }).reportError;
+    (globalThis as { reportError?: (e: unknown) => void }).reportError = (e: unknown) => reported.push(e);
+
+    try {
+      const q = new PriorityCommandQueue();
+      const qSeen: string[] = [];
+      q.onEvent(() => { throw new Error("q-listener-boom"); });
+      q.onEvent((e) => qSeen.push(e.status));
+      await q.enqueue({ id: "q1", execute: () => 42 }).promise;
+      expect(qSeen).toContain("completed");
+      q.dispose();
+
+      const h = new HistoryManager({
+        maxDepth: 1,
+        onEvict: () => { throw new Error("onEvict-boom"); },
+      });
+      const hSeen: string[] = [];
+      h.onEvent(() => { throw new Error("h-listener-boom"); });
+      h.onEvent((e) => hSeen.push(e.type));
+      await h.execute({
+        label: "a",
+        execute: () => {},
+        undo: () => {},
+        dispose: () => { throw new Error("cmd-dispose-boom"); },
+      });
+      await h.execute({ label: "b", ...noop });
+      expect(hSeen).toContain("evict");
+      h.dispose();
+
+      const t = new ToolsetManager({
+        initialTool: "select",
+        context: undefined,
+        tools: [{ id: "select" }, { id: "pan" }],
+      });
+      const tSeen: string[] = [];
+      t.onEvent(() => { throw new Error("t-listener-boom"); });
+      t.onEvent((e) => tSeen.push(e.type));
+      t.activate("pan");
+      expect(tSeen).toEqual(["activate"]);
+      t.dispose();
+
+      expect(reported.length).toBeGreaterThanOrEqual(4);
+    } finally {
+      (globalThis as { reportError?: (e: unknown) => void }).reportError = origReportError;
+    }
+  });
+});

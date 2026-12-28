@@ -507,22 +507,41 @@ export class HistoryManager implements DisposableStore<HistorySnapshot> {
       this.savedCursor = null;
     }
     this.store.invalidate();
-    for (const entry of discardedRedo) this.evict(entry, "branch");
+    if (evicted) {
+      // Track before branch eviction runs so a re-entrant dispose() flushes it once with "dispose".
+      this.pendingDeferredEvict = evicted;
+    }
+    for (let i = 0; i < discardedRedo.length; i++) {
+      const entry = discardedRedo[i]!;
+      if (this.disposed) {
+        this.discardInFlight(entry.command);
+        continue;
+      }
+      this.evict(entry, "branch");
+    }
+    if (this.disposed) {
+      return { disposed: true };
+    }
     if (evicted) {
       // With maxDepth 0 the entry is evicted at once, so let the caller emit its
       // execute/commit event first and run the eviction right after.
       if (this.maxDepth === 0) {
-        this.pendingDeferredEvict = evicted;
         return {
           meta,
           merged: canMerge,
           deferredEvict: () => {
             const pending = this.pendingDeferredEvict;
             this.pendingDeferredEvict = null;
-            if (pending) this.evict(pending, "depth");
+            if (!pending) return;
+            if (this.disposed) {
+              this.discardInFlight(pending.command);
+            } else {
+              this.evict(pending, "depth");
+            }
           },
         };
       }
+      this.pendingDeferredEvict = null;
       this.evict(evicted, "depth");
     }
     return { meta, merged: canMerge };
