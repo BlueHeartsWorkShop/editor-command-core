@@ -34,7 +34,7 @@ function bilingualLinks(md: MarkdownIt): void {
 const toRoute = (path: string) => path.replace(/(^|\/)index\.md$/, "$1").replace(/\.md$/, "");
 
 function sidebar(prefix: string, titles: readonly string[]): DefaultTheme.Sidebar {
-  const pages = ["guide", "frameworks", "architecture", "api", "releasing"];
+  const pages = ["guide", "frameworks", "architecture", "comparison", "api", "releasing"];
   return [{ items: pages.map((page, i) => ({ text: titles[i]!, link: `${prefix}/${page}` })) }];
 }
 
@@ -116,7 +116,7 @@ export default defineConfig({
           { text: "Live Demo", link: demo },
           { text: "Changelog", link: `${repo}/blob/main/CHANGELOG.md` },
         ],
-        sidebar: sidebar("", ["Guide", "Frameworks", "Architecture", "API Reference", "Releasing"]),
+        sidebar: sidebar("", ["Guide", "Frameworks", "Architecture", "Comparison", "API Reference", "Releasing"]),
         editLink: { pattern: `${repo}/edit/main/docs/:path`, text: "Edit this page on GitHub" },
         footer: { message: "Released under the MIT License.", copyright: "BlueHeartsWorkShop" },
       },
@@ -133,7 +133,7 @@ export default defineConfig({
           { text: "라이브 데모", link: demo },
           { text: "변경 이력", link: `${repo}/blob/main/CHANGELOG.ko.md` },
         ],
-        sidebar: sidebar("/ko", ["가이드", "프레임워크", "아키텍처", "API 레퍼런스", "릴리스"]),
+        sidebar: sidebar("/ko", ["가이드", "프레임워크", "아키텍처", "비교", "API 레퍼런스", "릴리스"]),
         // `:path` is the source file, so rewritten pages still resolve to `page.ko.md`.
         editLink: { pattern: `${repo}/edit/main/docs/:path`, text: "GitHub에서 이 페이지 수정" },
         footer: { message: "MIT 라이선스로 배포됩니다.", copyright: "BlueHeartsWorkShop" },

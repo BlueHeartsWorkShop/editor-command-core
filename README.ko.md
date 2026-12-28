@@ -1,10 +1,10 @@
-[English](./README.md) | **한국어**
+[English](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/README.md) | **한국어**
 
 # editor-command-core
 
 [![npm](https://img.shields.io/npm/v/editor-command-core.svg)](https://www.npmjs.com/package/editor-command-core)
 [![CI](https://github.com/BlueHeartsWorkShop/editor-command-core/actions/workflows/ci.yml/badge.svg)](https://github.com/BlueHeartsWorkShop/editor-command-core/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/LICENSE)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)
 ![TypeScript Strict](https://img.shields.io/badge/TypeScript-strict-3178c6.svg)
 
@@ -223,7 +223,7 @@ const snapshot = useHistory(history);
 | import 경로 | export |
 | --- | --- |
 | `editor-command-core/react` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore` |
-| `editor-command-core/vue` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore` |
+| `editor-command-core/vue` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore`, `useExternalStoreWithStop` |
 | `editor-command-core/svelte` | `createCommandQueueStore`, `createHistoryStore`, `createToolsetStore`, `toSvelteStore` |
 
 ## 인터랙티브 데모
@@ -244,17 +244,29 @@ pnpm demo:build   # demo/dist에 정적 빌드
 | `Cmd/Ctrl+Shift+Z`, `Cmd/Ctrl+Y` | 다시 실행 |
 | 방향키 / `Delete` | 포커스된 노드 이동·삭제 |
 
+## 다른 라이브러리와 비교
+
+| 요구 사항 | `editor-command-core` | 주요 대안 |
+| --- | --- | --- |
+| 우선순위 비동기 큐 + 키 기반 병합 | 내장 (`PriorityCommandQueue`) | [`p-queue`](https://github.com/sindresorhus/p-queue) (속도 제한 큐에 강점, 키 병합·외부 스토어 미내장) |
+| 비동기 커맨드·중첩 롤백 undo/redo | 내장 (`HistoryManager`) | [`zundo`](https://github.com/charkour/zundo) / [`redux-undo`](https://github.com/omnidan/redux-undo) (동기 상태 스냅샷), [`immer`](https://immerjs.github.io/immer/patches/) (동기 패치), [`yjs`](https://docs.yjs.dev/api/undo-manager) (CRDT 멀티플레이어) |
+| 기본 도구 + 임시 홀드 스택 (`Space` 팬) | 내장 (`ToolsetManager`) | [`xstate`](https://github.com/statelyai/xstate) (범용 스테이트차트·액터 엔진, 도구 스택·단축키 미내장) |
+| 완성형 캔버스·리치 텍스트 에디터 | 미포함 (렌더링 무관 코어) | [`tldraw`](https://github.com/tldraw/tldraw), [`ProseMirror`](https://prosemirror.net/), [`Lexical`](https://lexical.dev/) |
+
+자세한 트레이드오프는 [비교 문서](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/comparison.ko.md)를 참고하세요.
+
 ## 문서
 
-- [가이드](./docs/guide.ko.md)
-- [프레임워크](./docs/frameworks.ko.md)
-- [아키텍처](./docs/architecture.ko.md)
-- [API 레퍼런스](./docs/api.ko.md)
-- [릴리스](./docs/releasing.ko.md)
-- [변경 이력](./CHANGELOG.ko.md)
-- [기여 안내](./CONTRIBUTING.md)
-- [보안 정책](./SECURITY.md)
+- [가이드](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/guide.ko.md)
+- [프레임워크](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/frameworks.ko.md)
+- [아키텍처](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/architecture.ko.md)
+- [비교](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/comparison.ko.md)
+- [API 레퍼런스](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/api.ko.md)
+- [릴리스](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/releasing.ko.md)
+- [변경 이력](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/CHANGELOG.ko.md)
+- [기여 안내](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/CONTRIBUTING.md)
+- [보안 정책](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/SECURITY.md)
 
 ## 라이선스
 
-[MIT](./LICENSE) — BlueHeartsWorkShop
+[MIT](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/LICENSE) — BlueHeartsWorkShop

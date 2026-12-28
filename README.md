@@ -1,10 +1,10 @@
-**English** | [한국어](./README.ko.md)
+**English** | [한국어](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/README.ko.md)
 
 # editor-command-core
 
 [![npm](https://img.shields.io/npm/v/editor-command-core.svg)](https://www.npmjs.com/package/editor-command-core)
 [![CI](https://github.com/BlueHeartsWorkShop/editor-command-core/actions/workflows/ci.yml/badge.svg)](https://github.com/BlueHeartsWorkShop/editor-command-core/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/LICENSE)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)
 ![TypeScript Strict](https://img.shields.io/badge/TypeScript-strict-3178c6.svg)
 
@@ -223,7 +223,7 @@ Tool hooks: `canActivate`, `onEnter`, `onExit`, `onSuspend`, `onResume`.
 | Import | Exports |
 | --- | --- |
 | `editor-command-core/react` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore` |
-| `editor-command-core/vue` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore` |
+| `editor-command-core/vue` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore`, `useExternalStoreWithStop` |
 | `editor-command-core/svelte` | `createCommandQueueStore`, `createHistoryStore`, `createToolsetStore`, `toSvelteStore` |
 
 ## Interactive demo
@@ -244,17 +244,29 @@ pnpm demo:build   # static build in demo/dist
 | `Cmd/Ctrl+Shift+Z`, `Cmd/Ctrl+Y` | Redo |
 | Arrow keys / `Delete` | Move or remove the focused node |
 
+## How it compares
+
+| Need | `editor-command-core` | Common alternatives |
+| --- | --- | --- |
+| Priority async queue + key coalescing | Built-in (`PriorityCommandQueue`) | [`p-queue`](https://github.com/sindresorhus/p-queue) (great for rate-limited queues; no built-in key coalescing or external store) |
+| Undo/redo with async commands & nested rollback | Built-in (`HistoryManager`) | [`zundo`](https://github.com/charkour/zundo) / [`redux-undo`](https://github.com/omnidan/redux-undo) (sync state snapshots), [`immer`](https://immerjs.github.io/immer/patches/) (sync patches), [`yjs`](https://docs.yjs.dev/api/undo-manager) (CRDT multiplayer) |
+| Base tool + temporary hold stack (`Space` pan) | Built-in (`ToolsetManager`) | [`xstate`](https://github.com/statelyai/xstate) (full statechart/actor engine; no built-in tool stack or shortcut bindings) |
+| Complete canvas or rich-text editor | Not included (rendering-agnostic core) | [`tldraw`](https://github.com/tldraw/tldraw), [`ProseMirror`](https://prosemirror.net/), [`Lexical`](https://lexical.dev/) |
+
+See the full [Comparison](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/comparison.md) for detailed trade-offs.
+
 ## Documentation
 
-- [Guide](./docs/guide.md)
-- [Frameworks](./docs/frameworks.md)
-- [Architecture](./docs/architecture.md)
-- [API Reference](./docs/api.md)
-- [Releasing](./docs/releasing.md)
-- [Changelog](./CHANGELOG.md)
-- [Contributing](./CONTRIBUTING.md)
-- [Security](./SECURITY.md)
+- [Guide](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/guide.md)
+- [Frameworks](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/frameworks.md)
+- [Architecture](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/architecture.md)
+- [Comparison](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/comparison.md)
+- [API Reference](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/api.md)
+- [Releasing](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/docs/releasing.md)
+- [Changelog](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/CHANGELOG.md)
+- [Contributing](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/CONTRIBUTING.md)
+- [Security](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/SECURITY.md)
 
 ## License
 
-[MIT](./LICENSE) — BlueHeartsWorkShop
+[MIT](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/LICENSE) — BlueHeartsWorkShop
