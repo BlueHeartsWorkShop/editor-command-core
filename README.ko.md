@@ -2,12 +2,15 @@
 
 # editor-command-core
 
+[![npm](https://img.shields.io/npm/v/editor-command-core.svg)](https://www.npmjs.com/package/editor-command-core)
 [![CI](https://github.com/BlueHeartsWorkShop/editor-command-core/actions/workflows/ci.yml/badge.svg)](https://github.com/BlueHeartsWorkShop/editor-command-core/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)
 ![TypeScript Strict](https://img.shields.io/badge/TypeScript-strict-3178c6.svg)
 
 에디터를 만들기 위한 의존성 없는 TypeScript 코어입니다. 우선순위 비동기 커맨드 큐, 트랜잭션 undo/redo, 작은 도구 상태 머신을 제공합니다. 렌더링 방식에 묶이지 않으며 React, Vue 3, Svelte용 선택적 어댑터가 포함됩니다.
+
+**[문서 사이트](https://blueheartsworkshop.github.io/editor-command-core/ko/)** · **[라이브 데모](https://blueheartsworkshop.github.io/editor-command-core/demo/)**
 
 ## 세 가지 핵심
 
@@ -240,6 +243,17 @@ pnpm demo:build   # demo/dist에 정적 빌드
 | `Cmd/Ctrl+Z` | 실행 취소 |
 | `Cmd/Ctrl+Shift+Z`, `Cmd/Ctrl+Y` | 다시 실행 |
 | 방향키 / `Delete` | 포커스된 노드 이동·삭제 |
+
+## 문서
+
+- [가이드](./docs/guide.ko.md)
+- [프레임워크](./docs/frameworks.ko.md)
+- [아키텍처](./docs/architecture.ko.md)
+- [API 레퍼런스](./docs/api.ko.md)
+- [릴리스](./docs/releasing.ko.md)
+- [변경 이력](./CHANGELOG.ko.md)
+- [기여 안내](./CONTRIBUTING.md)
+- [보안 정책](./SECURITY.md)
 
 ## 라이선스
 

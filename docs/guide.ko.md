@@ -1,0 +1,294 @@
+[English](./guide.md) | **한국어**
+
+# 가이드
+
+`editor-command-core`는 서로 독립적인 세 가지 매니저를 제공합니다. 필요한 것만 골라 쓸 수 있습니다.
+
+| 매니저 | 역할 |
+| --- | --- |
+| `PriorityCommandQueue` | 비동기 작업을 우선순위대로 실행합니다. |
+| `HistoryManager` | 되돌릴 수 있는 변경을 기록합니다. |
+| `ToolsetManager` | 어떤 에디터 도구가 활성 상태인지 관리합니다. |
+
+큐와 히스토리는 서로 연결되어 있지 않습니다. 큐에 넣은 커맨드가 자동으로 히스토리에 기록되지는 않습니다.
+
+## 설치
+
+```sh
+pnpm add editor-command-core
+```
+
+React, Vue, Svelte는 선택적 peer dependency입니다. [프레임워크](./frameworks.ko.md)를 참고하세요.
+
+## 빠른 시작
+
+```ts
+import { HistoryManager, PriorityCommandQueue, ToolsetManager } from "editor-command-core";
+
+const queue = new PriorityCommandQueue();
+const history = new HistoryManager();
+const toolset = new ToolsetManager({
+  initialTool: "select",
+  context: {},
+  tools: [
+    { id: "select", shortcut: "v" },
+    { id: "pan", shortcut: "h", holdShortcut: "Space" },
+  ],
+});
+
+let title = "Untitled";
+const previous = title;
+await history.execute({
+  label: "Rename document",
+  execute: () => { title = "Draft"; },
+  undo: () => { title = previous; },
+});
+
+await queue.enqueue({ label: "Export", execute: () => title }).promise; // "Draft"
+toolset.activate("pan"); // true
+```
+
+## PriorityCommandQueue
+
+```ts
+import { CommandPriority, PriorityCommandQueue } from "editor-command-core";
+
+const queue = new PriorityCommandQueue({ concurrency: 2 });
+
+const handle = queue.enqueue({
+  label: "Render preview",
+  priority: CommandPriority.LOW,
+  execute: async (signal) => {
+    signal.throwIfAborted();
+    return "done";
+  },
+});
+
+await handle.promise; // "done"
+```
+
+### 우선순위
+
+값이 작을수록 먼저 실행됩니다. 우선순위가 같으면 넣은 순서대로 실행됩니다. 유한한 숫자라면 어떤 값이든 쓸 수 있습니다.
+
+| 상수 | 값 |
+| --- | --- |
+| `CommandPriority.CRITICAL` | 0 |
+| `CommandPriority.HIGH` | 10 |
+| `CommandPriority.NORMAL` (기본값) | 20 |
+| `CommandPriority.LOW` | 30 |
+| `CommandPriority.IDLE` | 40 |
+
+우선순위는 대기 중인 커맨드의 순서만 정합니다. 실행 중인 커맨드를 선점하지 않습니다.
+
+### 동시 실행
+
+`concurrency`(기본 1)는 동시에 실행되는 커맨드의 최대 개수입니다. 커맨드는 microtask에서 시작하므로, 같은 tick에 넣은 커맨드들은 어느 하나가 시작되기 전에 우선순위대로 정렬됩니다.
+
+### 취소와 AbortSignal
+
+핸들로 취소하거나 직접 만든 `signal`을 전달합니다.
+
+```ts
+import { CommandCancelledError } from "editor-command-core";
+
+const controller = new AbortController();
+const upload = queue.enqueue({
+  signal: controller.signal,
+  execute: (signal) => fetch("/api/shapes", { signal }),
+});
+
+controller.abort("user left"); // 또는: upload.cancel("user left")
+
+try {
+  await upload.promise;
+} catch (error) {
+  if (!(error instanceof CommandCancelledError)) throw error;
+}
+```
+
+Promise는 즉시 reject되며 취소 사유는 `error.cause`에 담깁니다. 취소는 협력적으로 동작합니다. 실행 중인 커맨드는 `execute`가 끝날 때까지 동시 실행 슬롯을 차지하므로, signal을 하위 작업에 넘기거나 직접 확인하세요.
+
+### 병합(coalescing)
+
+새 커맨드는 같은 `coalesceKey`를 가진 **대기 중** 커맨드를 대체합니다. 기존의 큐 위치를 이어받고, 두 우선순위 중 더 급한 쪽을 사용합니다. 이미 실행 중인 커맨드에는 영향이 없습니다.
+
+```ts
+import { CommandCoalescedError } from "editor-command-core";
+
+queue.pause();
+const first = queue.enqueue({ coalesceKey: "preview", execute: () => "old" });
+first.promise.catch((error) => error instanceof CommandCoalescedError); // 처리
+const second = queue.enqueue({ coalesceKey: "preview", execute: () => "new" });
+queue.resume();
+await second.promise; // "new"
+```
+
+::: warning reject는 항상 처리하세요
+커맨드가 실패, 취소, 대체되면 `handle.promise`가 reject됩니다. 이런 커맨드의 Promise를 무시하면 런타임이 unhandled rejection을 보고합니다. 취소나 병합이 일어날 수 있다면 반드시 `catch`를 붙이세요.
+:::
+
+### pause, resume, clear, drain
+
+```ts
+queue.pause();            // 실행 중인 커맨드는 끝까지 실행, 대기 커맨드는 보류
+queue.resume();
+queue.clear("reset");     // 대기 중인 커맨드만 취소
+await queue.drain();      // 대기·실행 중인 커맨드가 없으면 resolve
+```
+
+대기 커맨드가 있는 일시정지 상태의 큐에서 `drain()`은 resume하거나 clear한 뒤에야 resolve됩니다. `autoStart: false`로 만들면 일시정지 상태로 시작합니다.
+
+## HistoryManager
+
+```ts
+import { HistoryManager, type HistoryCommand } from "editor-command-core";
+
+const history = new HistoryManager({ maxDepth: 100, mergeWindowMs: 500 });
+let x = 0;
+
+const moveTo = (next: number): HistoryCommand => {
+  const previous = x;
+  return {
+    label: "Move",
+    mergeKey: "move-shape-1",
+    execute: () => { x = next; },
+    undo: () => { x = previous; },
+  };
+};
+```
+
+커맨드에는 `label`, `execute`, `undo`가 필요합니다. `redo`는 선택 항목이며, 없으면 redo 때 `execute`를 다시 호출합니다.
+
+### execute, undo, redo
+
+```ts
+await history.execute(moveTo(10));
+await history.undo(); // x === 0
+await history.redo(); // x === 10
+```
+
+모든 작업은 직렬화되므로 비동기 커맨드가 겹쳐 실행되지 않습니다. 새 `execute`는 redo 스택을 비웁니다. 스택이 비어 있으면 `undo()`와 `redo()`는 아무것도 하지 않습니다. 커맨드가 throw하면 Promise가 reject되고 스택은 그대로 유지됩니다.
+
+### 트랜잭션과 롤백
+
+```ts
+await history.transaction("Align shapes", async (tx) => {
+  await tx.execute(moveTo(20));
+  await tx.transaction("Snap", async (nested) => {
+    await nested.execute(moveTo(24));
+  });
+});
+```
+
+트랜잭션 전체가 undo 항목 하나가 됩니다. 콜백이 throw하거나 내부 커맨드가 하나라도 실패하면(그 에러를 catch했더라도), 적용된 커맨드를 역순으로 되돌리고 트랜잭션은 reject됩니다.
+
+::: danger `history`가 아니라 `tx`를 사용하세요
+콜백 안에서 호출한 `history` 작업은 실행 중인 트랜잭션 뒤에 대기합니다. 그 자리에서 await하면 교착 상태가 됩니다.
+:::
+
+### 병합
+
+다음 조건을 모두 만족하면 커맨드가 직전 항목에 병합됩니다.
+
+- 두 커맨드의 `mergeKey`가 같고,
+- 직전 커맨드로부터 `mergeWindowMs`(기본 500) 이내이며,
+- redo 스택이 비어 있어야 합니다.
+
+기본 병합 항목은 **첫** 커맨드의 `undo`로 되돌리고 **마지막** 커맨드의 `redo`/`execute`로 다시 실행합니다. 절대값을 설정하는 커맨드에 알맞습니다. `x += 5` 같은 상대 변경이라면 두 커맨드를 합친 커맨드를 반환하는 `mergeWith(next)`를 제공하세요.
+
+### 저장 지점: `markSaved`와 `isDirty`
+
+```ts
+await saveDocument();
+history.markSaved();
+history.getSnapshot().isDirty; // false
+```
+
+`isDirty`는 현재 위치와 저장 위치를 비교하므로, 저장한 상태까지 undo하면 다시 `false`가 됩니다. 저장한 상태로 더는 돌아갈 수 없게 되면(undo 후 새 분기, 저장 지점을 넘는 병합, `maxDepth` 초과로 제거) `savedCursor`가 `null`이 되고, 다음 `markSaved()`까지 dirty 상태가 유지됩니다.
+
+## ToolsetManager
+
+```ts
+import { ToolsetManager } from "editor-command-core";
+
+type Tool = "select" | "rect" | "pan";
+
+const toolset = new ToolsetManager<Tool, { readOnly: boolean }>({
+  initialTool: "select",
+  context: { readOnly: false },
+  transitions: { rect: ["select"] },
+  tools: [
+    { id: "select", shortcut: "v" },
+    { id: "rect", shortcut: "r", canActivate: (ctx) => !ctx.readOnly },
+    { id: "pan", holdShortcut: "Space" },
+  ],
+});
+```
+
+### 전환과 가드
+
+`activate(id)`는 기본 도구를 전환하고 성공 여부를 반환합니다. `transitions[baseTool]`은 허용되는 대상 목록이며, 항목이 없는 기본 도구는 어디로든 전환할 수 있습니다. `canActivate(ctx, from)`은 도구별 가드입니다.
+
+```ts
+toolset.activate("rect"); // true
+toolset.activate("pan");  // false: rect는 "select"만 허용
+```
+
+라이프사이클 훅은 `onEnter`, `onExit`, `onSuspend`, `onResume`입니다. 훅 안에서 도구를 바꾸는 호출은 거부됩니다.
+
+### 임시 도구(PDA 스택)
+
+```ts
+toolset.pushTemporary("pan"); // 활성 도구를 일시 중단
+toolset.getSnapshot();        // { activeTool: "pan", baseTool: "rect", isTemporary: true, ... }
+toolset.popTemporary();       // "pan", "rect"가 재개됨
+```
+
+임시 push는 `canActivate`를 확인하지만 `transitions` 표는 확인하지 않습니다.
+
+### 키보드 단축키
+
+```ts
+const unbind = toolset.bindShortcuts(window);
+// 나중에
+unbind();
+```
+
+`shortcut`은 keydown 때 도구를 활성화합니다. `holdShortcut`은 키를 누르는 동안 push하고, 키를 놓거나 창이 blur되면 pop합니다. 지원하는 수정 키는 `Ctrl`, `Meta`/`Cmd`, `Alt`/`Option`, `Shift`이며 예: `"Ctrl+K"`. `input`, `textarea`, `select`, `contenteditable` 요소에 입력 중이거나 IME 조합, 키 반복 중일 때는 무시합니다.
+
+## 상태 구독
+
+```ts
+const unsubscribe = history.subscribe(() => {
+  console.log(history.getSnapshot().canUndo);
+});
+```
+
+알림은 microtask 단위로 묶입니다. 큐만 `batchNotifications: false`로 끌 수 있습니다.
+
+## 정리와 `Symbol.dispose`
+
+모든 매니저는 `dispose()`를 가지며 `Symbol.dispose`를 구현합니다.
+
+```ts
+{
+  using queue = new PriorityCommandQueue();
+  queue.enqueue({ execute: () => 1 });
+  await queue.drain();
+} // 여기서 queue.dispose() 실행
+```
+
+`using`은 TypeScript 5.2 이상과 이를 지원하는 런타임 또는 빌드 단계가 필요합니다. 그렇지 않으면 `dispose()`를 호출하세요.
+
+| 매니저 | `dispose()`의 효과 |
+| --- | --- |
+| `PriorityCommandQueue` | 대기·실행 중인 커맨드를 취소하며, 이후 `enqueue`는 throw합니다. |
+| `HistoryManager` | 이후 작업과 아직 시작하지 않은 작업이 reject됩니다. |
+| `ToolsetManager` | 단축키 바인딩을 해제하고 리스너를 제거합니다. |
+
+## 다음 문서
+
+- [프레임워크](./frameworks.ko.md)
+- [아키텍처](./architecture.ko.md)
+- [API 레퍼런스](./api.ko.md)

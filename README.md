@@ -2,12 +2,15 @@
 
 # editor-command-core
 
+[![npm](https://img.shields.io/npm/v/editor-command-core.svg)](https://www.npmjs.com/package/editor-command-core)
 [![CI](https://github.com/BlueHeartsWorkShop/editor-command-core/actions/workflows/ci.yml/badge.svg)](https://github.com/BlueHeartsWorkShop/editor-command-core/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)
 ![TypeScript Strict](https://img.shields.io/badge/TypeScript-strict-3178c6.svg)
 
 A zero-dependency TypeScript core for building editors: a priority async command queue, transactional undo/redo, and a small tool state machine. It is rendering-agnostic and ships optional adapters for React, Vue 3 and Svelte.
+
+**[Documentation Site](https://blueheartsworkshop.github.io/editor-command-core/)** · **[Live Demo](https://blueheartsworkshop.github.io/editor-command-core/demo/)**
 
 ## The three pillars
 
@@ -240,6 +243,17 @@ pnpm demo:build   # static build in demo/dist
 | `Cmd/Ctrl+Z` | Undo |
 | `Cmd/Ctrl+Shift+Z`, `Cmd/Ctrl+Y` | Redo |
 | Arrow keys / `Delete` | Move or remove the focused node |
+
+## Documentation
+
+- [Guide](./docs/guide.md)
+- [Frameworks](./docs/frameworks.md)
+- [Architecture](./docs/architecture.md)
+- [API Reference](./docs/api.md)
+- [Releasing](./docs/releasing.md)
+- [Changelog](./CHANGELOG.md)
+- [Contributing](./CONTRIBUTING.md)
+- [Security](./SECURITY.md)
 
 ## License
 

@@ -1,0 +1,294 @@
+**English** | [한국어](./guide.ko.md)
+
+# Guide
+
+`editor-command-core` provides three independent managers. Use any one of them on its own.
+
+| Manager | Responsibility |
+| --- | --- |
+| `PriorityCommandQueue` | Run async work in priority order. |
+| `HistoryManager` | Record undoable changes. |
+| `ToolsetManager` | Track which editor tool is active. |
+
+The queue and the history are not wired together: queued commands are not recorded in history automatically.
+
+## Installation
+
+```sh
+pnpm add editor-command-core
+```
+
+React, Vue and Svelte are optional peer dependencies. See [Frameworks](./frameworks.md).
+
+## Quick start
+
+```ts
+import { HistoryManager, PriorityCommandQueue, ToolsetManager } from "editor-command-core";
+
+const queue = new PriorityCommandQueue();
+const history = new HistoryManager();
+const toolset = new ToolsetManager({
+  initialTool: "select",
+  context: {},
+  tools: [
+    { id: "select", shortcut: "v" },
+    { id: "pan", shortcut: "h", holdShortcut: "Space" },
+  ],
+});
+
+let title = "Untitled";
+const previous = title;
+await history.execute({
+  label: "Rename document",
+  execute: () => { title = "Draft"; },
+  undo: () => { title = previous; },
+});
+
+await queue.enqueue({ label: "Export", execute: () => title }).promise; // "Draft"
+toolset.activate("pan"); // true
+```
+
+## PriorityCommandQueue
+
+```ts
+import { CommandPriority, PriorityCommandQueue } from "editor-command-core";
+
+const queue = new PriorityCommandQueue({ concurrency: 2 });
+
+const handle = queue.enqueue({
+  label: "Render preview",
+  priority: CommandPriority.LOW,
+  execute: async (signal) => {
+    signal.throwIfAborted();
+    return "done";
+  },
+});
+
+await handle.promise; // "done"
+```
+
+### Priorities
+
+Lower numbers run first. Commands with equal priority run in the order they were enqueued. Any finite number is accepted.
+
+| Constant | Value |
+| --- | --- |
+| `CommandPriority.CRITICAL` | 0 |
+| `CommandPriority.HIGH` | 10 |
+| `CommandPriority.NORMAL` (default) | 20 |
+| `CommandPriority.LOW` | 30 |
+| `CommandPriority.IDLE` | 40 |
+
+Priority only orders pending commands. A running command is never preempted.
+
+### Concurrency
+
+`concurrency` (default 1) is the maximum number of commands running at once. Commands start in a microtask, so several commands enqueued in the same tick are ordered by priority before any of them starts.
+
+### Cancellation and AbortSignal
+
+Cancel with the handle, or pass your own `signal`.
+
+```ts
+import { CommandCancelledError } from "editor-command-core";
+
+const controller = new AbortController();
+const upload = queue.enqueue({
+  signal: controller.signal,
+  execute: (signal) => fetch("/api/shapes", { signal }),
+});
+
+controller.abort("user left"); // or: upload.cancel("user left")
+
+try {
+  await upload.promise;
+} catch (error) {
+  if (!(error instanceof CommandCancelledError)) throw error;
+}
+```
+
+The promise rejects immediately, and the reason is available as `error.cause`. Cancellation is cooperative: a running command keeps its concurrency slot until `execute` settles, so pass the signal on or check it yourself.
+
+### Coalescing
+
+A new command replaces a **pending** command that has the same `coalesceKey`. It takes over the old queue position and the more urgent of the two priorities. A command that is already running is not affected.
+
+```ts
+import { CommandCoalescedError } from "editor-command-core";
+
+queue.pause();
+const first = queue.enqueue({ coalesceKey: "preview", execute: () => "old" });
+first.promise.catch((error) => error instanceof CommandCoalescedError); // handle it
+const second = queue.enqueue({ coalesceKey: "preview", execute: () => "new" });
+queue.resume();
+await second.promise; // "new"
+```
+
+::: warning Always handle rejections
+`handle.promise` rejects when a command fails, is cancelled or is superseded. If you ignore the promise of such a command, the runtime reports an unhandled rejection. Attach a `catch` whenever cancellation or coalescing is possible.
+:::
+
+### Pause, resume, clear and drain
+
+```ts
+queue.pause();            // running commands finish; pending ones wait
+queue.resume();
+queue.clear("reset");     // cancels pending commands only
+await queue.drain();      // resolves when nothing is pending or running
+```
+
+`drain()` on a paused queue with pending commands resolves only after you resume or clear it. Create the queue with `autoStart: false` to start paused.
+
+## HistoryManager
+
+```ts
+import { HistoryManager, type HistoryCommand } from "editor-command-core";
+
+const history = new HistoryManager({ maxDepth: 100, mergeWindowMs: 500 });
+let x = 0;
+
+const moveTo = (next: number): HistoryCommand => {
+  const previous = x;
+  return {
+    label: "Move",
+    mergeKey: "move-shape-1",
+    execute: () => { x = next; },
+    undo: () => { x = previous; },
+  };
+};
+```
+
+A command needs `label`, `execute` and `undo`. `redo` is optional; without it, redo calls `execute` again.
+
+### Execute, undo, redo
+
+```ts
+await history.execute(moveTo(10));
+await history.undo(); // x === 0
+await history.redo(); // x === 10
+```
+
+All operations are serialized, so async commands never overlap. A new `execute` clears the redo stack. `undo()` and `redo()` do nothing when their stack is empty. If a command throws, the promise rejects and the stacks stay as they were.
+
+### Transactions and rollback
+
+```ts
+await history.transaction("Align shapes", async (tx) => {
+  await tx.execute(moveTo(20));
+  await tx.transaction("Snap", async (nested) => {
+    await nested.execute(moveTo(24));
+  });
+});
+```
+
+The transaction becomes one undo entry. If the callback throws, or any command inside it fails (even if you catch that error), applied commands are undone in reverse order and the transaction rejects.
+
+::: danger Use `tx`, not `history`
+A `history` call made inside the callback is queued behind the running transaction. Awaiting it there deadlocks.
+:::
+
+### Merging
+
+A command is merged into the previous entry when all of these hold:
+
+- both have the same `mergeKey`,
+- it arrives within `mergeWindowMs` (default 500) of the previous one,
+- the redo stack is empty.
+
+By default the merged entry undoes with the **first** command's `undo` and redoes with the **latest** command's `redo`/`execute`. This suits commands that set an absolute value. For relative changes (such as `x += 5`), provide `mergeWith(next)` that returns a combined command.
+
+### Savepoint: `markSaved` and `isDirty`
+
+```ts
+await saveDocument();
+history.markSaved();
+history.getSnapshot().isDirty; // false
+```
+
+`isDirty` compares the current position with the saved one, so undoing back to the saved state makes it `false` again. If the saved state can no longer be reached (a new branch after undo, a merge over it, or `maxDepth` trimming), `savedCursor` becomes `null` and the document stays dirty until the next `markSaved()`.
+
+## ToolsetManager
+
+```ts
+import { ToolsetManager } from "editor-command-core";
+
+type Tool = "select" | "rect" | "pan";
+
+const toolset = new ToolsetManager<Tool, { readOnly: boolean }>({
+  initialTool: "select",
+  context: { readOnly: false },
+  transitions: { rect: ["select"] },
+  tools: [
+    { id: "select", shortcut: "v" },
+    { id: "rect", shortcut: "r", canActivate: (ctx) => !ctx.readOnly },
+    { id: "pan", holdShortcut: "Space" },
+  ],
+});
+```
+
+### Transitions and guards
+
+`activate(id)` switches the base tool and returns whether it did. `transitions[baseTool]` lists the allowed targets; a base tool without an entry can switch anywhere. `canActivate(ctx, from)` is a per-tool guard.
+
+```ts
+toolset.activate("rect"); // true
+toolset.activate("pan");  // false: rect only allows "select"
+```
+
+Lifecycle hooks are `onEnter`, `onExit`, `onSuspend` and `onResume`. Calls that change tools from inside a hook are rejected.
+
+### Temporary tools (PDA stack)
+
+```ts
+toolset.pushTemporary("pan"); // suspends the active tool
+toolset.getSnapshot();        // { activeTool: "pan", baseTool: "rect", isTemporary: true, ... }
+toolset.popTemporary();       // "pan"; "rect" resumes
+```
+
+Temporary pushes are checked by `canActivate` but not by the `transitions` table.
+
+### Keyboard shortcuts
+
+```ts
+const unbind = toolset.bindShortcuts(window);
+// later
+unbind();
+```
+
+`shortcut` activates on keydown; `holdShortcut` pushes while the key is held and pops on release or window blur. Supported modifiers are `Ctrl`, `Meta`/`Cmd`, `Alt`/`Option` and `Shift`, for example `"Ctrl+K"`. Typing in `input`, `textarea`, `select` or `contenteditable` elements is ignored, as are IME composition and key repeat.
+
+## Subscribing to state
+
+```ts
+const unsubscribe = history.subscribe(() => {
+  console.log(history.getSnapshot().canUndo);
+});
+```
+
+Notifications are batched in a microtask. Only the queue can opt out, with `batchNotifications: false`.
+
+## Cleanup and `Symbol.dispose`
+
+Every manager has `dispose()` and implements `Symbol.dispose`.
+
+```ts
+{
+  using queue = new PriorityCommandQueue();
+  queue.enqueue({ execute: () => 1 });
+  await queue.drain();
+} // queue.dispose() runs here
+```
+
+`using` requires TypeScript 5.2+ and a runtime or build step that supports it; otherwise call `dispose()`.
+
+| Manager | Effect of `dispose()` |
+| --- | --- |
+| `PriorityCommandQueue` | Cancels pending and running commands; later `enqueue` throws. |
+| `HistoryManager` | Later and not-yet-started operations reject. |
+| `ToolsetManager` | Unbinds shortcuts and drops listeners. |
+
+## Next
+
+- [Frameworks](./frameworks.md)
+- [Architecture](./architecture.md)
+- [API Reference](./api.md)
