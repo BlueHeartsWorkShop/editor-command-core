@@ -1,0 +1,63 @@
+{
+  "name": "editor-command-core",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "Zero-dependency TypeScript editor core with priority async command queue, transactional undo/redo history, and lightweight PDA/FSM toolset manager.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BlueHeartsWorkShop/editor-command-core.git"
+  },
+  "exports": {
+    ".": {
+      "import": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+      "require": { "types": "./dist/index.d.cts", "default": "./dist/index.cjs" }
+    },
+    "./react": {
+      "import": { "types": "./dist/react.d.ts", "default": "./dist/react.js" },
+      "require": { "types": "./dist/react.d.cts", "default": "./dist/react.cjs" }
+    },
+    "./vue": {
+      "import": { "types": "./dist/vue.d.ts", "default": "./dist/vue.js" },
+      "require": { "types": "./dist/vue.d.cts", "default": "./dist/vue.cjs" }
+    },
+    "./svelte": {
+      "import": { "types": "./dist/svelte.d.ts", "default": "./dist/svelte.js" },
+      "require": { "types": "./dist/svelte.d.cts", "default": "./dist/svelte.cjs" }
+    }
+  },
+  "files": ["dist", "README.md", "README.ko.md", "LICENSE"],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "demo:dev": "vite demo",
+    "demo:build": "vite build demo"
+  },
+  "peerDependencies": {
+    "react": ">=18.0.0",
+    "vue": ">=3.3.0",
+    "svelte": ">=4.0.0 || >=5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": { "optional": true },
+    "vue": { "optional": true },
+    "svelte": { "optional": true }
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0",
+    "tsup": "^8.3.5",
+    "vitest": "^3.0.0",
+    "vite": "^6.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "vue": "^3.5.13",
+    "svelte": "^5.19.0",
+    "jsdom": "^26.0.0",
+    "@testing-library/react": "^16.2.0"
+  }
+}

@@ -1,0 +1,246 @@
+[English](./README.md) | **한국어**
+
+# editor-command-core
+
+[![CI](https://github.com/BlueHeartsWorkShop/editor-command-core/actions/workflows/ci.yml/badge.svg)](https://github.com/BlueHeartsWorkShop/editor-command-core/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)
+![TypeScript Strict](https://img.shields.io/badge/TypeScript-strict-3178c6.svg)
+
+에디터를 만들기 위한 의존성 없는 TypeScript 코어입니다. 우선순위 비동기 커맨드 큐, 트랜잭션 undo/redo, 작은 도구 상태 머신을 제공합니다. 렌더링 방식에 묶이지 않으며 React, Vue 3, Svelte용 선택적 어댑터가 포함됩니다.
+
+## 세 가지 핵심
+
+| 모듈 | 역할 |
+| --- | --- |
+| `PriorityCommandQueue` (`BinaryHeap` 기반) | 동시 실행 수를 제한하며 비동기 커맨드를 우선순위대로 실행합니다. 키 기반 병합(coalescing), `AbortSignal` 취소, pause/resume, 이벤트 로그를 지원합니다. |
+| `HistoryManager` | 직렬화된 undo/redo, 원자적 트랜잭션(자동 롤백), 시간 창 기반 병합, 저장 지점 표시를 제공합니다. |
+| `ToolsetManager` | 경량 PDA/FSM입니다. 기본 도구 하나와 임시 도구 스택, 누름·홀드 단축키를 관리합니다. |
+
+세 클래스 모두 `subscribe()`와 `getSnapshot()`을 제공하므로 어떤 UI 계층에서도 외부 스토어로 쓸 수 있습니다. 스토어 알림은 기본적으로 microtask 단위로 묶여 전달됩니다.
+
+## 설치
+
+```sh
+pnpm add editor-command-core
+```
+
+React, Vue, Svelte는 선택적 peer dependency입니다. 사용하는 것만 설치하면 됩니다.
+
+## 빠른 시작
+
+### Core
+
+```ts
+import {
+  CommandPriority,
+  HistoryManager,
+  PriorityCommandQueue,
+  ToolsetManager,
+} from "editor-command-core";
+
+// 우선순위 큐
+const queue = new PriorityCommandQueue({ concurrency: 1 });
+const handle = queue.enqueue({
+  label: "Render preview",
+  priority: CommandPriority.LOW,
+  coalesceKey: "preview", // 같은 키의 대기 중 커맨드를 대체
+  execute: async (signal) => {
+    signal.throwIfAborted();
+    return "done";
+  },
+});
+await handle.promise; // CommandCoalescedError 또는 CommandCancelledError로 reject될 수 있음
+await queue.drain();
+
+// 히스토리
+const history = new HistoryManager({ mergeWindowMs: 500, maxDepth: 100 });
+let x = 0;
+const moveTo = (next: number) => {
+  const previous = x;
+  return {
+    label: "Move",
+    mergeKey: "move-node-1", // 연속 이동은 undo 한 단계로 병합
+    execute: () => { x = next; },
+    undo: () => { x = previous; },
+  };
+};
+await history.execute(moveTo(10));
+await history.undo();
+await history.redo();
+
+await history.transaction("Batch move", async (tx) => {
+  await tx.execute(moveTo(20));
+  await tx.execute(moveTo(30));
+}); // undo 항목 하나. 중간에 throw되면 적용된 커맨드를 되돌림
+
+history.markSaved();
+history.getSnapshot().isDirty; // false
+
+// 도구
+const toolset = new ToolsetManager({
+  initialTool: "select",
+  context: {},
+  tools: [
+    { id: "select", shortcut: "v" },
+    { id: "pan", shortcut: "h", holdShortcut: "Space" },
+  ],
+});
+const unbind = toolset.bindShortcuts(window);
+toolset.pushTemporary("pan"); // active: pan, base: select
+toolset.popTemporary(); // active: select
+unbind();
+```
+
+매니저 인스턴스는 렌더 함수 밖에서 한 번만 생성하세요.
+
+### React
+
+```tsx
+import { HistoryManager, PriorityCommandQueue, ToolsetManager } from "editor-command-core";
+import { useCommandQueue, useHistory, useToolset } from "editor-command-core/react";
+
+const queue = new PriorityCommandQueue();
+const history = new HistoryManager();
+const toolset = new ToolsetManager({
+  initialTool: "select",
+  context: {},
+  tools: [{ id: "select" }, { id: "pan" }],
+});
+
+export function Status() {
+  const { pendingCount } = useCommandQueue(queue);
+  const { canUndo, isDirty } = useHistory(history);
+  const { activeTool } = useToolset(toolset);
+
+  return (
+    <button disabled={!canUndo} onClick={() => history.undo()}>
+      Undo ({activeTool}, {pendingCount} pending{isDirty ? ", unsaved" : ""})
+    </button>
+  );
+}
+```
+
+### Vue 3
+
+컴포저블은 readonly shallow ref를 반환하며, effect scope가 해제되면 구독도 해제됩니다.
+
+```vue
+<script setup lang="ts">
+import { HistoryManager } from "editor-command-core";
+import { useHistory } from "editor-command-core/vue";
+
+const history = new HistoryManager();
+const snapshot = useHistory(history);
+</script>
+
+<template>
+  <button :disabled="!snapshot.canUndo" @click="history.undo()">Undo</button>
+</template>
+```
+
+### Svelte
+
+팩토리 함수는 readable store를 반환합니다.
+
+```svelte
+<script lang="ts">
+  import { HistoryManager } from "editor-command-core";
+  import { createHistoryStore } from "editor-command-core/svelte";
+
+  const history = new HistoryManager();
+  const snapshot = createHistoryStore(history);
+</script>
+
+<button disabled={!$snapshot.canUndo} on:click={() => history.undo()}>Undo</button>
+```
+
+## 명시적 자원 관리 (`using`)
+
+모든 매니저는 `Symbol.dispose`를 구현합니다.
+
+```ts
+{
+  using queue = new PriorityCommandQueue();
+  queue.enqueue({ execute: () => 1 });
+  await queue.drain();
+} // 여기서 queue.dispose() 실행
+```
+
+큐를 dispose하면 대기 중·실행 중 커맨드가 모두 취소됩니다. `using`은 TypeScript 5.2 이상과 이를 지원하는 런타임 또는 빌드 단계가 필요합니다. 그렇지 않으면 `dispose()`를 직접 호출하세요.
+
+## API 요약
+
+### `PriorityCommandQueue`
+
+옵션: `concurrency`(1), `maxEventLog`(50), `autoStart`(true), `batchNotifications`(true).
+
+| 멤버 | 설명 |
+| --- | --- |
+| `enqueue(command)` | `{ id, promise, cancel }`을 반환합니다. 커맨드는 `execute(signal)`과 선택 항목 `id`, `label`, `priority`, `coalesceKey`, `signal`을 가집니다. |
+| `pause()` / `resume()` | 대기 커맨드 실행을 멈추거나 재개합니다. |
+| `clear(reason?)` | 대기 중인 커맨드를 취소합니다. |
+| `drain()` | 대기·실행 중인 커맨드가 없으면 resolve됩니다. |
+| `getSnapshot()` | 각종 카운트, `isPaused`, `isIdle`, `recentEvents`. |
+| `dispose()` | 모두 취소하고 리스너를 해제합니다. |
+
+우선순위(값이 작을수록 먼저 실행): `CRITICAL` 0, `HIGH` 10, `NORMAL` 20, `LOW` 30, `IDLE` 40.
+
+### `HistoryManager`
+
+옵션: `maxDepth`(Infinity), `mergeWindowMs`(500).
+
+| 멤버 | 설명 |
+| --- | --- |
+| `execute(command)` | `{ label, execute, undo, redo?, mergeKey?, mergeWith? }`를 실행하고 기록합니다. |
+| `undo()` / `redo()` | Promise를 반환하며 작업은 직렬화됩니다. |
+| `transaction(label, fn)` | `tx.execute` 호출들을 항목 하나로 기록합니다. 중첩 `tx.transaction`을 지원합니다. |
+| `markSaved()` | 현재 상태를 저장된 상태로 표시합니다(`isDirty`가 false). |
+| `clear()` | 두 스택을 비웁니다. |
+| `getSnapshot()` | `canUndo`, `canRedo`, `isDirty`, `isInTransaction`, `undoStack`, `redoStack` 등. |
+
+트랜잭션 콜백 안에서는 `history`가 아니라 `tx`를 사용하세요. `history` 호출은 실행 중인 트랜잭션 뒤에 대기하므로, 콜백 안에서 await하면 교착 상태가 됩니다.
+
+### `ToolsetManager`
+
+설정: `initialTool`, `tools`, `context`, 선택 항목 `transitions`.
+
+| 멤버 | 설명 |
+| --- | --- |
+| `activate(id)` | 기본 도구를 전환하고 임시 스택을 비웁니다. |
+| `pushTemporary(id)` / `popTemporary()` | 활성 도구를 일시 중단했다가 다시 재개합니다. |
+| `canTransitionTo(id)` / `getTool(id)` | 조회. |
+| `bindShortcuts(target)` | `shortcut`과 `holdShortcut`을 바인딩하고 해제 함수를 반환합니다. 입력 가능한 필드는 무시합니다. |
+| `getSnapshot()` | `activeTool`, `baseTool`, `temporaryStack`, `isTemporary`, `availableTools`. |
+
+도구 훅: `canActivate`, `onEnter`, `onExit`, `onSuspend`, `onResume`.
+
+### 어댑터
+
+| import 경로 | export |
+| --- | --- |
+| `editor-command-core/react` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore` |
+| `editor-command-core/vue` | `useCommandQueue`, `useHistory`, `useToolset`, `useExternalStore` |
+| `editor-command-core/svelte` | `createCommandQueueStore`, `createHistoryStore`, `createToolsetStore`, `toSvelteStore` |
+
+## 인터랙티브 데모
+
+코어와 React 어댑터로 만든 작은 벡터 노드 에디터입니다.
+
+```sh
+pnpm install
+pnpm demo:dev     # 개발 서버
+pnpm demo:build   # demo/dist에 정적 빌드
+```
+
+| 키 | 동작 |
+| --- | --- |
+| `V` / `R` / `C` / `H` | 선택, 사각형, 원, 팬 |
+| `Space` 누르고 있기 | 임시 팬 |
+| `Cmd/Ctrl+Z` | 실행 취소 |
+| `Cmd/Ctrl+Shift+Z`, `Cmd/Ctrl+Y` | 다시 실행 |
+| 방향키 / `Delete` | 포커스된 노드 이동·삭제 |
+
+## 라이선스
+
+[MIT](./LICENSE) — BlueHeartsWorkShop
