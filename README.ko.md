@@ -301,7 +301,6 @@ pnpm demo:build   # demo/dist에 정적 빌드
 - [기여 안내](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/CONTRIBUTING.md)
 - [보안 정책](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/SECURITY.md)
 
-
 ## 엔지니어링 노트
 
 설계 배경과 핵심 아키텍처 트레이드오프는 기술 블로그에서 자세히 다룹니다:

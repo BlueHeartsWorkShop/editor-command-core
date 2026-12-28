@@ -46,7 +46,10 @@ export default defineConfig({
   lastUpdated: true,
   sitemap: { hostname: site },
   rewrites: { ":page.ko.md": "ko/:page.md" },
-  head: [["link", { rel: "icon", type: "image/svg+xml", href: `${base}favicon.svg` }]],
+  head: [
+    ["link", { rel: "icon", type: "image/svg+xml", href: `${base}favicon.svg` }],
+    ["meta", { property: "og:image", content: "https://blueheartsworkshop.github.io/assets/notes/editor-command-core/architecture-pipeline.svg" }],
+  ],
   markdown: { config: bilingualLinks },
 
   transformHead({ pageData }) {

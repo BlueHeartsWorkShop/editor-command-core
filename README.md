@@ -301,7 +301,6 @@ See the full [Comparison](https://github.com/BlueHeartsWorkShop/editor-command-c
 - [Contributing](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/CONTRIBUTING.md)
 - [Security](https://github.com/BlueHeartsWorkShop/editor-command-core/blob/main/SECURITY.md)
 
-
 ## Engineering Note
 
 Read the full architecture deep dive and design trade-offs on the engineering blog:
