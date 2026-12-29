@@ -301,8 +301,9 @@ describe("Round 1 Audit Regressions", () => {
         ],
       });
 
-      expect(order).toEqual(["enter:a", "can:a:true", "can:b:true"]);
+      expect(order).toEqual(["enter:a"]);
       expect(toolset.getSnapshot().availableTools).toEqual(["a", "b"]);
+      expect(order).toEqual(["enter:a", "can:a:true", "can:b:true"]);
       toolset.dispose();
     });
 

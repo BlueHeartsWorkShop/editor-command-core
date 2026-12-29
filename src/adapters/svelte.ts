@@ -1,16 +1,15 @@
-import type { CommandQueueSnapshot, PriorityCommandQueue } from "../command-queue.js";
-import type { HistoryManager, HistorySnapshot } from "../history-manager.js";
-import type { ExternalStore, Unsubscribe } from "../store.js";
-import type { ToolsetManager, ToolsetSnapshot } from "../toolset-manager.js";
+import type { CommandQueueSnapshot, PriorityCommandQueue } from "../queue/command-queue.js";
+import type { HistoryManager } from "../history/history-manager.js";
+import type { HistorySnapshot } from "../history/types.js";
+import type { ExternalStore, Unsubscribe } from "../core/store.js";
+import type { ToolsetManager, ToolsetSnapshot } from "../toolset/toolset-manager.js";
+import { identity, type EqualityFn, type SnapshotSelector } from "./shared.js";
 
-export type SnapshotSelector<TSnapshot, TSelected> = (snapshot: TSnapshot) => TSelected;
-export type EqualityFn<T> = (a: T, b: T) => boolean;
+export type { SnapshotSelector, EqualityFn } from "./shared.js";
 
 export interface SvelteReadable<TSnapshot> {
   subscribe(run: (value: TSnapshot) => void): Unsubscribe;
 }
-
-const identity = <T>(value: T): T => value;
 
 export function toSvelteStore<TSnapshot>(
   store: ExternalStore<TSnapshot>,

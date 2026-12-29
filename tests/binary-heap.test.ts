@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BinaryHeap } from "../src/binary-heap";
+import { BinaryHeap } from "../src/queue/binary-heap";
 
 const min = (a: number, b: number) => a - b;
 

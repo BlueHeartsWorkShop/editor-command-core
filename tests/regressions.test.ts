@@ -3,10 +3,11 @@ import { createApp, createRenderer, createSSRApp, effectScope, h, onMounted } fr
 import { renderToString } from "vue/server-renderer";
 import { toSvelteStore } from "../src/adapters/svelte";
 import { useExternalStore, useExternalStoreWithStop } from "../src/adapters/vue";
-import { CommandCancelledError, PriorityCommandQueue } from "../src/command-queue";
-import { HistoryManager, type HistoryCommand } from "../src/history-manager";
-import { StoreEmitter, type ExternalStore } from "../src/store";
-import { ToolsetManager, type ToolDefinition } from "../src/toolset-manager";
+import { CommandCancelledError, PriorityCommandQueue } from "../src/queue/command-queue";
+import { HistoryManager } from "../src/history/history-manager";
+import type { HistoryCommand } from "../src/history/types";
+import { StoreEmitter, type ExternalStore } from "../src/core/store";
+import { ToolsetManager, type ToolDefinition } from "../src/toolset/toolset-manager";
 
 const reported = vi.fn();
 const managers: { dispose(): void }[] = [];
@@ -990,7 +991,7 @@ describe("R6 ECC-R6-01 through ECC-R6-05", () => {
     expect(snap.recentEvents.map((e) => e.status)).toEqual(["queued", "running", "cancelled"]);
   });
 
-  it("flushes held tools released during direct canTransitionTo() and refresh()", () => {
+  it("flushes held tools released during direct canTransitionTo() and refresh()", async () => {
     let fireBlur = false;
     const { manager } = setup({
       pan: { holdShortcut: "space" },
@@ -1011,6 +1012,7 @@ describe("R6 ECC-R6-01 through ECC-R6-05", () => {
     expect(manager.getSnapshot().activeTool).toBe("select");
 
     key(window, "keydown", { key: " ", code: "Space" });
+    manager.subscribe(() => {});
     fireBlur = true;
     manager.refresh();
     expect(manager.getSnapshot().activeTool).toBe("select");
@@ -1141,6 +1143,7 @@ describe("R9 ECC-R9-01 & ECC-R9-02", () => {
         },
       ],
     });
+    manager.subscribe(() => {});
     expect(manager.pushTemporary("zoom")).toBe(false);
     expect(log).toEqual(["suspend:select", "dispose-in-guard"]);
     expect(manager.getSnapshot().temporaryStack).toEqual([]);
@@ -1181,6 +1184,7 @@ describe("R9 ECC-R9-01 & ECC-R9-02", () => {
         },
       ],
     });
+    manager.subscribe(() => {});
     expect(manager.activate("target")).toBe(false);
     expect(log).toEqual(["exit:select", "dispose-in-guard"]);
     expect(manager.getSnapshot().availableTools).toEqual([]);
@@ -1207,6 +1211,7 @@ describe("R9 ECC-R9-01 & ECC-R9-02", () => {
         },
       ],
     });
+    popManager.subscribe(() => {});
     popManager.pushTemporary("pan");
     armPop = true;
     expect(popManager.popTemporary()).toBe("pan");

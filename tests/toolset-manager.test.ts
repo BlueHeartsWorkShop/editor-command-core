@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { DISPOSE_SYMBOL } from "../src/store";
-import { ToolsetManager, type ToolDefinition } from "../src/toolset-manager";
+import { DISPOSE_SYMBOL } from "../src/core/store";
+import { ToolsetManager, type ToolDefinition } from "../src/toolset/toolset-manager";
 
 type Id = "select" | "brush" | "pan" | "zoom";
 interface Context { log: string[]; locked: boolean; }

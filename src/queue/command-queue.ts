@@ -1,6 +1,8 @@
+import { EventEmitter } from "../core/event-emitter.js";
 import { IndexedBinaryHeap } from "./binary-heap.js";
-import { reportAsyncError } from "./report-error.js";
-import { DISPOSE_SYMBOL, StoreEmitter, type DisposableStore, type StoreListener, type Unsubscribe } from "./store.js";
+import { RingBuffer } from "./ring-buffer.js";
+import { resolveErrorHandler } from "../core/report-error.js";
+import { DISPOSE_SYMBOL, StoreEmitter, type DisposableStore, type StoreListener, type Unsubscribe } from "../core/store.js";
 
 export const CommandPriority = Object.freeze({
   CRITICAL: 0,
@@ -71,6 +73,7 @@ export interface PriorityCommandQueueOptions {
   maxEventLog?: number;
   autoStart?: boolean;
   batchNotifications?: boolean;
+  onError?: (error: unknown) => void;
 }
 
 interface QueueEntry {
@@ -96,13 +99,16 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
   );
   private readonly pendingByCoalesceKey = new Map<string, QueueEntry>();
   private readonly running = new Set<QueueEntry>();
-  private readonly events: (CommandExecutionEvent | undefined)[];
-  private eventHead = 0;
-  private eventCount = 0;
-  private readonly eventListeners = new Set<CommandEventListener>();
+  // Disposal clears the visible running set; active runs may still be settling.
+  private activeRuns = 0;
+  private readonly events: RingBuffer<CommandExecutionEvent>;
+  private recentEventsVersion = 0;
+  private recentEvents: readonly CommandExecutionEvent[] = Object.freeze([]);
+  private readonly eventEmitter: EventEmitter<CommandExecutionEvent>;
   private readonly drainWaiters = new Set<() => void>();
+  private readonly settledWaiters = new Set<() => void>();
   private readonly concurrency: number;
-  private readonly maxEventLog: number;
+  private readonly onError: (error: unknown) => void;
   private readonly store: StoreEmitter<CommandQueueSnapshot>;
   private nextHeapKey = 0;
   private sequence = 0;
@@ -114,15 +120,18 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
   private pumpScheduled = false;
 
   constructor(options: PriorityCommandQueueOptions = {}) {
+    const onError = options.onError;
+    this.onError = resolveErrorHandler(onError);
     this.concurrency = options.concurrency ?? 1;
-    this.maxEventLog = options.maxEventLog ?? 50;
+    this.eventEmitter = new EventEmitter(onError);
+    const maxEventLog = options.maxEventLog ?? 50;
     if (!Number.isSafeInteger(this.concurrency) || this.concurrency < 1) {
       throw new RangeError("concurrency must be a positive integer.");
     }
-    if (!Number.isSafeInteger(this.maxEventLog) || this.maxEventLog < 0) {
+    if (!Number.isSafeInteger(maxEventLog) || maxEventLog < 0) {
       throw new RangeError("maxEventLog must be a nonnegative integer.");
     }
-    this.events = new Array<CommandExecutionEvent | undefined>(this.maxEventLog);
+    this.events = new RingBuffer(maxEventLog);
     this.isPaused = options.autoStart === false;
     this.store = new StoreEmitter(() => ({
       pendingCount: this.pending.size,
@@ -133,7 +142,7 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
       isPaused: this.isPaused,
       isIdle: this.isIdle,
       recentEvents: this.snapshotEvents(),
-    }), { batchNotifications: options.batchNotifications ?? true, lazy: true });
+    }), { batchNotifications: options.batchNotifications ?? true, lazy: true, onError: options.onError });
   }
 
   getSnapshot = (): CommandQueueSnapshot => this.store.getSnapshot();
@@ -142,9 +151,7 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
 
   onEvent(listener: CommandEventListener): Unsubscribe {
     if (this.disposed) return () => {};
-    const subscription: CommandEventListener = (event) => listener(event);
-    this.eventListeners.add(subscription);
-    return () => this.eventListeners.delete(subscription);
+    return this.eventEmitter.on(listener);
   }
 
   enqueue<TResult>(command: QueuedCommand<TResult>): CommandHandle<TResult> {
@@ -182,7 +189,7 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
       try {
         cancel(signal.reason);
       } catch (error) {
-        reportAsyncError(error);
+        this.onError(error);
       }
       return { id, promise, cancel };
     }
@@ -241,7 +248,12 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
     if (errors.length > 1) throw new AggregateError(errors, "Multiple abort errors occurred.");
   }
 
-  drain(): Promise<void> {
+  /** Waits for queued and running work, optionally including cancelled work that is still settling. */
+  drain({ includeCancelled = false }: { includeCancelled?: boolean } = {}): Promise<void> {
+    if (includeCancelled) {
+      if (this.isSettled) return Promise.resolve();
+      return new Promise((resolve) => this.settledWaiters.add(resolve));
+    }
     if (this.isDrained) return Promise.resolve();
     return new Promise((resolve) => this.drainWaiters.add(resolve));
   }
@@ -251,7 +263,6 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
     this.disposed = true;
     const errors: unknown[] = [];
     const running = [...this.running];
-    this.running.clear();
     this.clearPending(errors);
     for (const entry of running) {
       try {
@@ -260,11 +271,12 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
         errors.push(error);
       }
     }
-    this.eventListeners.clear();
+    this.running.clear();
+    this.eventEmitter.clear();
     this.store.invalidate();
     this.store.flush();
     this.store.dispose();
-    this.releaseDrains();
+    this.resolveDrains();
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, "Multiple abort errors occurred.");
   }
@@ -292,6 +304,10 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
     return this.pending.isEmpty && this.running.size === 0;
   }
 
+  private get isSettled(): boolean {
+    return this.pending.isEmpty && this.activeRuns === 0;
+  }
+
   /** Like `isIdle`, but ignores cancelled commands that are still winding down. */
   private get isDrained(): boolean {
     if (!this.pending.isEmpty) return false;
@@ -315,6 +331,7 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
           this.pendingByCoalesceKey.delete(entry.coalesceKey);
         }
         this.running.add(entry);
+        this.activeRuns++;
         entry.startedAt = Date.now();
         const runningEvent = this.appendEvent(entry, "running");
         this.store.invalidate();
@@ -353,6 +370,7 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
     } finally {
       entry.detachSignal?.();
       this.running.delete(entry);
+      this.activeRuns--;
       if (!invalidated) this.store.invalidate();
       this.resolveDrains();
       this.schedulePump();
@@ -394,7 +412,7 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
     error?: unknown,
   ): CommandExecutionEvent | undefined {
     entry.status = status;
-    if (this.maxEventLog === 0 && this.eventListeners.size === 0) return undefined;
+    if (this.events.capacity === 0 && !this.eventEmitter.hasListeners) return undefined;
     const timestamp = Date.now();
     const event: CommandExecutionEvent = Object.freeze({
       id: entry.id,
@@ -406,45 +424,30 @@ export class PriorityCommandQueue implements DisposableStore<CommandQueueSnapsho
         ? {} : { durationMs: timestamp - entry.startedAt }),
       ...(error === undefined ? {} : { error }),
     });
-    if (this.maxEventLog > 0) {
-      if (this.eventCount < this.maxEventLog) {
-        this.events[(this.eventHead + this.eventCount) % this.maxEventLog] = event;
-        this.eventCount++;
-      } else {
-        this.events[this.eventHead] = event;
-        this.eventHead = (this.eventHead + 1) % this.maxEventLog;
-      }
-    }
+    this.events.push(event);
     return event;
   }
 
   private emitEvent(event: CommandExecutionEvent | undefined): void {
-    if (!event) return;
-    for (const listener of [...this.eventListeners]) {
-      if (!this.eventListeners.has(listener)) continue;
-      try {
-        listener(event);
-      } catch (listenerError) {
-        reportAsyncError(listenerError);
-      }
-    }
+    if (event) this.eventEmitter.emit(event);
   }
 
   private snapshotEvents(): readonly CommandExecutionEvent[] {
-    if (this.eventCount === 0) return Object.freeze([]);
-    const result = new Array<CommandExecutionEvent>(this.eventCount);
-    for (let i = 0; i < this.eventCount; i++) {
-      result[i] = this.events[(this.eventHead + i) % this.maxEventLog]!;
+    if (this.recentEventsVersion !== this.events.version) {
+      this.recentEvents = Object.freeze(this.events.toArray());
+      this.recentEventsVersion = this.events.version;
     }
-    return Object.freeze(result);
+    return this.recentEvents;
   }
 
   private resolveDrains(): void {
-    if (this.isDrained) this.releaseDrains();
-  }
-
-  private releaseDrains(): void {
-    for (const resolve of this.drainWaiters) resolve();
-    this.drainWaiters.clear();
+    if (this.drainWaiters.size > 0 && this.isDrained) {
+      for (const resolve of this.drainWaiters) resolve();
+      this.drainWaiters.clear();
+    }
+    if (this.settledWaiters.size > 0 && this.isSettled) {
+      for (const resolve of this.settledWaiters) resolve();
+      this.settledWaiters.clear();
+    }
   }
 }

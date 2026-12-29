@@ -1,18 +1,13 @@
-import { reportAsyncError } from "./report-error.js";
-import {
-  getOwnerWindow,
-  isEditableTarget,
-  isSpaceControlTarget,
-  matchesShortcut,
-  parseShortcut,
-} from "./shortcuts.js";
+import { EventEmitter } from "../core/event-emitter.js";
+import { resolveErrorHandler } from "../core/report-error.js";
+import { bindShortcuts, type ShortcutBinding } from "../shortcuts/shortcuts.js";
 import {
   DISPOSE_SYMBOL,
   StoreEmitter,
   type DisposableStore,
   type StoreListener,
   type Unsubscribe,
-} from "./store.js";
+} from "../core/store.js";
 
 export interface ToolTransitionInfo<TToolId extends string> {
   from: TToolId | null;
@@ -42,7 +37,11 @@ export interface ToolDefinition<TToolId extends string, TContext = unknown> {
   onResume?: (ctx: TContext, info: ToolResumeInfo<TToolId>) => void;
 }
 
-export interface ToolsetConfig<TToolId extends string, TContext = unknown> {
+export interface ToolsetManagerOptions {
+  onError?: (error: unknown) => void;
+}
+
+export interface ToolsetConfig<TToolId extends string, TContext = unknown> extends ToolsetManagerOptions {
   initialTool: TToolId;
   tools: readonly ToolDefinition<TToolId, TContext>[];
   transitions?: Partial<Record<TToolId, readonly TToolId[]>>;
@@ -97,13 +96,18 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
   private readonly context: TContext;
   private readonly stack: Frame<TToolId>[] = [];
   private readonly bindings = new Set<Unsubscribe>();
-  private readonly eventListeners = new Set<ToolsetEventListener<TToolId>>();
+  private readonly events: EventEmitter<ToolsetEvent<TToolId>>;
+  private readonly onError: (error: unknown) => void;
   private readonly store: StoreEmitter<ToolsetSnapshot<TToolId>>;
   private baseTool: TToolId;
   private busy = false;
   private disposed = false;
+  private flushScheduled = false;
 
-  constructor(config: ToolsetConfig<TToolId, TContext>) {
+  constructor(config: ToolsetConfig<TToolId, TContext>, options?: ToolsetManagerOptions) {
+    const onError = options?.onError ?? config.onError;
+    this.onError = resolveErrorHandler(onError);
+    this.events = new EventEmitter(onError);
     for (const tool of config.tools) {
       if (this.tools.has(tool.id)) throw new Error(`Duplicate tool "${tool.id}".`);
       this.tools.set(tool.id, tool);
@@ -119,9 +123,6 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
     }
     this.context = config.context;
     this.baseTool = initial.id;
-    this.run(() => {
-      initial.onEnter?.(this.context, { from: null, to: initial.id, isTemporary: false });
-    });
     this.store = new StoreEmitter<ToolsetSnapshot<TToolId>>(() => ({
       activeTool: this.activeTool,
       baseTool: this.baseTool,
@@ -136,24 +137,38 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
               if (this.checkTransition(id) && !this.disposed) available.push(id);
             } catch (error) {
               // One broken guard must not interrupt a transition in progress.
-              reportAsyncError(error);
+              this.onError(error);
             }
           }
           return this.disposed ? [] : available;
         })(),
       ),
-    }));
+    }), { lazy: true, onError });
+    this.run(() => {
+      initial.onEnter?.(this.context, { from: null, to: initial.id, isTemporary: false });
+    });
   }
 
-  getSnapshot = (): ToolsetSnapshot<TToolId> => this.store.getSnapshot();
+  getSnapshot = (): ToolsetSnapshot<TToolId> => {
+    const snapshot = this.store.getSnapshot();
+    if (!this.busy && !this.disposed && this.stack.at(-1)?.released && !this.flushScheduled) {
+      this.flushScheduled = true;
+      queueMicrotask(() => {
+        if (!this.flushScheduled) return;
+        this.flushReleased();
+      });
+    }
+    return snapshot;
+  };
 
-  subscribe = (listener: StoreListener): Unsubscribe => this.store.subscribe(listener);
+  subscribe = (listener: StoreListener): Unsubscribe => {
+    if (!this.disposed) this.getSnapshot();
+    return this.store.subscribe(listener);
+  };
 
   onEvent(listener: ToolsetEventListener<TToolId>): Unsubscribe {
     if (this.disposed) return () => {};
-    const subscription: ToolsetEventListener<TToolId> = (event) => listener(event);
-    this.eventListeners.add(subscription);
-    return () => this.eventListeners.delete(subscription);
+    return this.events.on(listener);
   }
 
   getTool(toolId: TToolId): ToolDefinition<TToolId, TContext> | undefined {
@@ -180,8 +195,11 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
   /** Recomputes `availableTools` and notifies subscribers after `context` changes. */
   refresh(): void {
     if (this.disposed) return;
-    this.store.invalidate();
-    if (!this.busy) this.flushReleased();
+    this.store.invalidate(true);
+    if (!this.busy) {
+      this.flushScheduled = false;
+      this.flushReleased();
+    }
   }
 
   /** Hook errors are rethrown after the transition completes (`AggregateError` if several). */
@@ -205,7 +223,7 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
       let frame = this.stack.pop();
       while (frame) {
         const { id } = frame;
-        this.store.invalidate();
+        this.store.invalidate(true);
         if (this.disposed) {
           throwCollected(errors);
           return false;
@@ -227,15 +245,15 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
         return false;
       }
       this.baseTool = toolId;
-      this.store.invalidate();
+      this.store.invalidate(true);
       if (this.disposed) {
         throwCollected(errors);
         return false;
       }
       attempt(errors, () => this.tools.get(toolId)?.onEnter?.(this.context, info));
-      this.store.invalidate();
+      this.store.invalidate(true);
       if (!this.disposed) {
-        this.emitEvent({ type: "activate", from, to: toolId, timestamp: Date.now() });
+        this.events.emit({ type: "activate", from, to: toolId, timestamp: Date.now() });
       }
       throwCollected(errors);
       return true;
@@ -267,34 +285,34 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
       }
       if (this.disposed) return false;
       this.stack.push({ id: toolId, released: false });
-      this.store.invalidate();
+      this.store.invalidate(true);
       if (this.disposed) {
         this.stack.pop();
-        this.store.invalidate();
+        this.store.invalidate(true);
         return false;
       }
       try {
         tool.onEnter?.(this.context, { from, to: toolId, isTemporary: true });
       } catch (error) {
         this.stack.pop();
-        this.store.invalidate();
+        this.store.invalidate(true);
         if (!this.disposed) {
           try {
             this.tools.get(from)?.onResume?.(this.context, { resumedFrom: toolId });
           } catch (resumeError) {
-            reportAsyncError(resumeError);
+            this.onError(resumeError);
           }
         }
         const releaseErrors: unknown[] = [];
         this.popReleased(releaseErrors);
         for (const releaseError of releaseErrors) {
-          reportAsyncError(releaseError);
+          this.onError(releaseError);
         }
         throw error;
       }
-      this.store.invalidate();
+      this.store.invalidate(true);
       if (!this.disposed) {
-        this.emitEvent({ type: "push", from, to: toolId, timestamp: Date.now() });
+        this.events.emit({ type: "push", from, to: toolId, timestamp: Date.now() });
       }
       return true;
     });
@@ -311,116 +329,33 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
 
   bindShortcuts(target: EventTarget): Unsubscribe {
     if (this.disposed) return () => {};
-    const held = new Map<string, Frame<TToolId>>();
-    const pendingHolds = new Set<{ physical: string; released: boolean }>();
-    const bound = [...this.tools.values()].flatMap((tool) => [
-      ...(tool.holdShortcut === undefined
-        ? [] : [{ id: tool.id, hold: true, shortcut: parseShortcut(tool.holdShortcut) }]),
-      ...(tool.shortcut === undefined
-        ? [] : [{ id: tool.id, hold: false, shortcut: parseShortcut(tool.shortcut) }]),
-    ]).sort((a, b) => Number(b.shortcut.shift) - Number(a.shortcut.shift));
-
-    const release = (frames: Iterable<Frame<TToolId>>) => {
-      for (const frame of frames) frame.released = true;
-      if (this.busy || this.disposed) return;
-      const errors: unknown[] = [];
-      this.popReleased(errors);
-      throwCollected(errors);
-    };
-    const releaseAll = () => {
-      for (const hold of pendingHolds) hold.released = true;
-      const frames = [...held.values()];
-      held.clear();
-      release(frames);
-    };
-    const keydown = (raw: Event) => {
-      const event = raw as KeyboardEvent;
-      const physical = event.code || (event.key ?? "").toLowerCase();
-      const origin = event.composedPath?.()[0] ?? event.target;
-      const isSpace = event.code === "Space" || event.key === " ";
-      const editable = isEditableTarget(origin);
-      const stale = held.get(physical);
-      if (stale) {
-        if (event.repeat) {
-          // Auto-repeat of a held key must not scroll the page, but must still type.
-          if (isSpace && !editable) event.preventDefault();
-          return;
-        }
-        // A fresh press of a held key means its keyup was lost.
-        held.delete(physical);
-        try {
-          release([stale]);
-        } catch (error) {
-          reportAsyncError(error);
-        }
-        if (!this.bindings.has(unbind)) return;
+    const shortcuts: ShortcutBinding[] = [];
+    for (const tool of this.tools.values()) {
+      if (tool.holdShortcut !== undefined) {
+        shortcuts.push({
+          shortcut: tool.holdShortcut,
+          captureHold: () => {
+            if (!this.pushTemporary(tool.id) || this.disposed) return;
+            const frame = this.stack.at(-1)!;
+            return () => { frame.released = true; };
+          },
+        });
       }
-      if (event.repeat || event.isComposing || event.key === "Process" || event.keyCode === 229 ||
-          event.defaultPrevented || editable ||
-          (isSpace && isSpaceControlTarget(origin))) return;
-      const match = bound.find((binding) => matchesShortcut(event, binding.shortcut));
-      if (!match) return;
-      event.preventDefault();
-      if (!match.hold) {
-        this.activate(match.id);
-      } else {
-        const hold = { physical, released: false };
-        pendingHolds.add(hold);
-        let pushed = false;
-        try {
-          pushed = this.pushTemporary(match.id);
-        } finally {
-          pendingHolds.delete(hold);
-        }
-        if (pushed) {
-          const frame = this.stack[this.stack.length - 1] as Frame<TToolId>;
-          if (hold.released || this.disposed) {
-            frame.released = true;
-            this.flushReleased();
-          } else {
-            held.set(physical, frame);
-          }
-        }
+      if (tool.shortcut !== undefined) {
+        shortcuts.push({ shortcut: tool.shortcut, onPress: () => this.activate(tool.id) });
       }
-    };
-    const keyup = (raw: Event) => {
-      const event = raw as KeyboardEvent;
-      const physical = event.code || (event.key ?? "").toLowerCase();
-      for (const hold of pendingHolds) {
-        if (hold.physical === physical) hold.released = true;
-      }
-      const frame = held.get(physical);
-      if (!frame) return;
-      held.delete(physical);
-      release([frame]);
-    };
-    const focusout = (raw: Event) => {
-      // Focus moving within the target keeps held tools.
-      const next = (raw as FocusEvent).relatedTarget as Node | null;
-      if (!next || !(target as Node).contains(next)) releaseAll();
-    };
-
-    // An element's own "blur" also fires when focus moves to its child.
-    const isElement = (target as Partial<Node>).nodeType === 1;
-    const blurType = isElement ? "focusout" : "blur";
-    const onBlur = isElement ? focusout : releaseAll;
-    // The owner window still sees keyup and blur after focus leaves the target.
-    const owner = getOwnerWindow(target);
-    const root = owner === target ? undefined : owner;
-    target.addEventListener("keydown", keydown);
-    target.addEventListener("keyup", keyup);
-    target.addEventListener(blurType, onBlur);
-    root?.addEventListener("keyup", keyup);
-    root?.addEventListener("blur", releaseAll);
-
+    }
+    const unbindShortcuts = bindShortcuts(target, shortcuts, {
+      onError: this.onError,
+      onRelease: () => {
+        if (this.busy || this.disposed) return;
+        const errors: unknown[] = [];
+        this.popReleased(errors);
+        throwCollected(errors);
+      },
+    });
     const unbind = () => {
-      if (!this.bindings.delete(unbind)) return;
-      target.removeEventListener("keydown", keydown);
-      target.removeEventListener("keyup", keyup);
-      target.removeEventListener(blurType, onBlur);
-      root?.removeEventListener("keyup", keyup);
-      root?.removeEventListener("blur", releaseAll);
-      releaseAll();
+      if (this.bindings.delete(unbind)) unbindShortcuts();
     };
     this.bindings.add(unbind);
     return unbind;
@@ -428,14 +363,30 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
 
   dispose(): void {
     if (this.disposed) return;
+    this.flushScheduled = false;
     this.disposed = true;
-    this.store.invalidate();
-    this.emitEvent({ type: "dispose", timestamp: Date.now() });
-    this.eventListeners.clear();
-    for (const unbind of [...this.bindings]) unbind();
-    this.store.invalidate();
-    this.store.flush();
-    this.store.dispose();
+    try {
+      this.store.invalidate(true);
+      this.events.emit({ type: "dispose", timestamp: Date.now() });
+    } finally {
+      try {
+        for (const unbind of [...this.bindings]) {
+          try {
+            unbind();
+          } catch (error) {
+            this.onError(error);
+          }
+        }
+      } finally {
+        this.bindings.clear();
+        this.events.clear();
+        try {
+          this.store.flush();
+        } finally {
+          this.store.dispose();
+        }
+      }
+    }
   }
 
   [DISPOSE_SYMBOL](): void {
@@ -450,7 +401,7 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
     const frame = this.stack.pop();
     if (!frame) return undefined;
     const to = this.activeTool;
-    this.store.invalidate();
+    this.store.invalidate(true);
     if (this.disposed) return frame.id;
     this.run(() => {
       attempt(errors, () => this.tools.get(frame.id)?.onExit?.(
@@ -460,25 +411,12 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
         attempt(errors, () => this.tools.get(to)?.onResume?.(this.context, { resumedFrom: frame.id }));
       }
       // Emitted inside `run`, like activate and push, after state is fresh.
-      this.store.invalidate();
+      this.store.invalidate(true);
       if (!this.disposed) {
-        this.emitEvent({ type: "pop", from: frame.id, to, timestamp: Date.now() });
+        this.events.emit({ type: "pop", from: frame.id, to, timestamp: Date.now() });
       }
     });
     return frame.id;
-  }
-
-  private emitEvent(event: ToolsetEvent<TToolId>): void {
-    if (this.eventListeners.size === 0) return;
-    const frozen = Object.freeze(event);
-    for (const listener of [...this.eventListeners]) {
-      if (!this.eventListeners.has(listener)) continue;
-      try {
-        listener(frozen);
-      } catch (error) {
-        reportAsyncError(error);
-      }
-    }
   }
 
   private popReleased(errors: unknown[]): void {
@@ -486,10 +424,11 @@ export class ToolsetManager<TToolId extends string, TContext = unknown>
   }
 
   private flushReleased(): void {
+    this.flushScheduled = false;
     const releaseErrors: unknown[] = [];
     this.popReleased(releaseErrors);
     for (const releaseError of releaseErrors) {
-      reportAsyncError(releaseError);
+      this.onError(releaseError);
     }
   }
 

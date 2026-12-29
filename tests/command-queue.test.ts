@@ -4,8 +4,8 @@ import {
   CommandCoalescedError,
   CommandPriority,
   PriorityCommandQueue,
-} from "../src/command-queue";
-import { DISPOSE_SYMBOL } from "../src/store";
+} from "../src/queue/command-queue";
+import { DISPOSE_SYMBOL } from "../src/core/store";
 
 function deferred() {
   let resolve!: () => void;
@@ -144,5 +144,28 @@ describe("PriorityCommandQueue", () => {
     queue[DISPOSE_SYMBOL]();
     await rejected;
     expect(() => queue.enqueue({ execute: () => {} })).toThrow("disposed");
+  });
+
+  it("keeps running entries visible while pending clear events are emitted during dispose", async () => {
+    const runningGate = deferred();
+    const started = deferred();
+    const activeQueue = new PriorityCommandQueue();
+    const active = activeQueue.enqueue({ execute: async (signal) => { started.resolve(); await runningGate.promise; expect(signal.aborted).toBe(true); } });
+    await started.promise;
+    const observed: number[] = [];
+    const pending = activeQueue.enqueue({ execute: () => {} });
+    activeQueue.onEvent((event) => {
+      if (event.status === "cancelled" && event.id === pending.id) {
+        observed.push(activeQueue.getSnapshot().runningCount);
+      }
+    });
+    const pendingRejection = expect(pending.promise).rejects.toBeInstanceOf(CommandCancelledError);
+    const activeRejection = expect(active.promise).rejects.toBeInstanceOf(CommandCancelledError);
+    activeQueue.dispose();
+    expect(observed).toEqual([1]);
+    await pendingRejection;
+    await activeRejection;
+    runningGate.resolve();
+    await Promise.resolve();
   });
 });

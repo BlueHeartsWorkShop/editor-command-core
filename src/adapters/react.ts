@@ -1,13 +1,12 @@
-import { useCallback, useRef, useSyncExternalStore } from "react";
-import type { CommandQueueSnapshot, PriorityCommandQueue } from "../command-queue.js";
-import type { HistoryManager, HistorySnapshot } from "../history-manager.js";
-import type { ExternalStore, StoreListener } from "../store.js";
-import type { ToolsetManager, ToolsetSnapshot } from "../toolset-manager.js";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import type { CommandQueueSnapshot, PriorityCommandQueue } from "../queue/command-queue.js";
+import type { HistoryManager } from "../history/history-manager.js";
+import type { HistorySnapshot } from "../history/types.js";
+import type { ExternalStore, StoreListener } from "../core/store.js";
+import type { ToolsetManager, ToolsetSnapshot } from "../toolset/toolset-manager.js";
+import { identity, type EqualityFn, type SnapshotSelector } from "./shared.js";
 
-export type SnapshotSelector<TSnapshot, TSelected> = (snapshot: TSnapshot) => TSelected;
-export type EqualityFn<T> = (a: T, b: T) => boolean;
-
-const identity = <T>(value: T): T => value;
+export type { SnapshotSelector, EqualityFn } from "./shared.js";
 
 /**
  * Selector stability: a new selector reference invalidates the cache and is re-run on the
@@ -24,43 +23,45 @@ export function useExternalStore<TSnapshot, TSelected = TSnapshot>(
   selector?: SnapshotSelector<TSnapshot, TSelected>,
   isEqual: EqualityFn<TSelected> = Object.is,
 ): TSelected {
-  const selectorRef = useRef(selector ?? (identity as SnapshotSelector<TSnapshot, TSelected>));
-  const isEqualRef = useRef(isEqual);
-  selectorRef.current = selector ?? (identity as SnapshotSelector<TSnapshot, TSelected>);
-  isEqualRef.current = isEqual;
-
-  const cacheRef = useRef<{
-    hasValue: boolean;
-    store: ExternalStore<TSnapshot> | undefined;
-    snapshot: TSnapshot | undefined;
-    selector: SnapshotSelector<TSnapshot, TSelected> | undefined;
-    selected: TSelected | undefined;
-  }>({ hasValue: false, store: undefined, snapshot: undefined, selector: undefined, selected: undefined });
-
+  const committed = useRef<{
+    store: ExternalStore<TSnapshot>;
+    selector: SnapshotSelector<TSnapshot, TSelected>;
+    isEqual: EqualityFn<TSelected>;
+    selected: TSelected;
+  } | undefined>(undefined);
   const subscribe = useCallback((listener: StoreListener) => store.subscribe(listener), [store]);
-  const getSnapshot = useCallback((): TSelected => {
-    const snapshot = store.getSnapshot();
-    const cache = cacheRef.current;
-    const currentSelector = selectorRef.current;
-    if (cache.hasValue && cache.store === store && Object.is(cache.snapshot, snapshot) && cache.selector === currentSelector) {
-      return cache.selected as TSelected;
-    }
-    const next = currentSelector(snapshot);
-    if (cache.hasValue && cache.store === store &&
-        isEqualRef.current(cache.selected as TSelected, next)) {
-      cache.snapshot = snapshot;
-      cache.selector = currentSelector;
-      return cache.selected as TSelected;
-    }
-    cache.hasValue = true;
-    cache.store = store;
-    cache.snapshot = snapshot;
-    cache.selector = currentSelector;
-    cache.selected = next;
-    return next;
-  }, [store]);
 
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const getSnapshot = useMemo(() => {
+    const select = selector ?? (identity as SnapshotSelector<TSnapshot, TSelected>);
+    // Keep speculative reads local to this getter and seed it from the last commit.
+    let cached: { snapshot: TSnapshot; selected: TSelected } | undefined;
+
+    return (): TSelected => {
+      const snapshot = store.getSnapshot();
+      if (cached && Object.is(cached.snapshot, snapshot)) return cached.selected;
+
+      const next = select(snapshot);
+      const committedSelection = committed.current;
+      const previous = cached ?? (
+        committedSelection?.store === store
+          && committedSelection.selector === select
+          && committedSelection.isEqual === isEqual
+          ? committedSelection
+          : undefined
+      );
+      const selected = previous && isEqual(previous.selected, next)
+        ? previous.selected
+        : next;
+      cached = { snapshot, selected };
+      return selected;
+    };
+  }, [store, selector, isEqual]);
+
+  const selected = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  useEffect(() => {
+    committed.current = { store, selector: selector ?? (identity as SnapshotSelector<TSnapshot, TSelected>), isEqual, selected };
+  }, [store, selector, isEqual, selected]);
+  return selected;
 }
 
 export function useCommandQueue(queue: PriorityCommandQueue): CommandQueueSnapshot;

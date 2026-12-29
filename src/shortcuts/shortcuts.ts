@@ -1,5 +1,5 @@
-import { reportAsyncError } from "./report-error.js";
-import type { Unsubscribe } from "./store.js";
+import { resolveErrorHandler } from "../core/report-error.js";
+import type { Unsubscribe } from "../core/store.js";
 
 export interface ParsedShortcut {
   readonly key: string;
@@ -20,6 +20,14 @@ export interface ShortcutBinding {
   onHoldStart?: (event: KeyboardEvent) => boolean | void;
   /** Called when an active hold shortcut ends (keyup, blur, focusout, or unbind). */
   onHoldEnd?: () => void;
+  /** Starts a hold with a release callback specific to this key press. */
+  captureHold?: (event: KeyboardEvent) => (() => void) | undefined;
+}
+
+export interface BindShortcutsOptions {
+  onError?: (error: unknown) => void;
+  /** Runs once after the holds in a release have been marked. */
+  onRelease?: () => void;
 }
 
 const MODIFIER_PREFIX = /^(ctrl|control|meta|cmd|alt|option|shift)\+(.+)$/i;
@@ -104,13 +112,15 @@ export function getOwnerWindow(target: EventTarget): EventTarget | undefined {
 export function bindShortcuts(
   target: EventTarget,
   bindings: readonly ShortcutBinding[],
+  options: BindShortcutsOptions = {},
 ): Unsubscribe {
   const bound = bindings.map((binding) => ({
     binding,
-    hold: Boolean(binding.hold),
+    hold: Boolean(binding.hold || binding.captureHold),
     shortcut: parseShortcut(binding.shortcut),
   })).sort((a, b) => Number(b.shortcut.shift) - Number(a.shortcut.shift));
 
+  const onError = resolveErrorHandler(options.onError);
   const held = new Map<string, () => void>();
   const pendingHolds = new Set<{ physical: string; released: boolean }>();
   let active = true;
@@ -119,7 +129,16 @@ export function bindShortcuts(
     try {
       onEnd();
     } catch (error) {
-      reportAsyncError(error);
+      onError(error);
+    }
+  };
+
+  const releaseImmediately = (onEnd: () => void) => {
+    endHold(onEnd);
+    try {
+      options.onRelease?.();
+    } catch (error) {
+      onError(error);
     }
   };
 
@@ -128,9 +147,11 @@ export function bindShortcuts(
     const enders = [...held.values()];
     held.clear();
     for (const onEnd of enders) endHold(onEnd);
+    options.onRelease?.();
   };
 
   const keydown = (raw: Event) => {
+    if (!active) return;
     const event = raw as KeyboardEvent;
     const physical = event.code || (event.key ?? "").toLowerCase();
     const origin = event.composedPath?.()[0] ?? event.target;
@@ -143,7 +164,7 @@ export function bindShortcuts(
         return;
       }
       held.delete(physical);
-      endHold(stale);
+      releaseImmediately(stale);
       if (!active) return;
     }
     if (event.repeat || event.isComposing || event.key === "Process" || event.keyCode === 229 ||
@@ -158,16 +179,19 @@ export function bindShortcuts(
     }
     const hold = { physical, released: false };
     pendingHolds.add(hold);
-    let started: boolean | void = true;
+    let onEnd: (() => void) | undefined;
     try {
-      started = match.binding.onHoldStart?.(event);
+      if (match.binding.captureHold) {
+        onEnd = match.binding.captureHold(event);
+      } else if (match.binding.onHoldStart?.(event) !== false) {
+        onEnd = () => match.binding.onHoldEnd?.();
+      }
     } finally {
       pendingHolds.delete(hold);
     }
-    if (started === false) return;
-    const onEnd = () => match.binding.onHoldEnd?.();
+    if (!onEnd) return;
     if (hold.released || !active) {
-      endHold(onEnd);
+      releaseImmediately(onEnd);
     } else {
       held.set(physical, onEnd);
     }
@@ -183,6 +207,7 @@ export function bindShortcuts(
     if (!onEnd) return;
     held.delete(physical);
     endHold(onEnd);
+    options.onRelease?.();
   };
 
   const focusout = (raw: Event) => {
@@ -195,20 +220,33 @@ export function bindShortcuts(
   const onBlur = isElement ? focusout : releaseAll;
   const owner = getOwnerWindow(target);
   const root = owner === target ? undefined : owner;
-  target.addEventListener("keydown", keydown);
-  target.addEventListener("keyup", keyup);
-  target.addEventListener(blurType, onBlur);
-  root?.addEventListener("keyup", keyup);
-  root?.addEventListener("blur", releaseAll);
+  const listeners: readonly (readonly [EventTarget, string, EventListener])[] = [
+    [target, "keydown", keydown],
+    [target, "keyup", keyup],
+    [target, blurType, onBlur],
+    ...(root ? [[root, "keyup", keyup], [root, "blur", releaseAll]] as const : []),
+  ];
+  for (const [eventTarget, type, listener] of listeners) {
+    eventTarget.addEventListener(type, listener);
+  }
 
   return () => {
     if (!active) return;
     active = false;
-    target.removeEventListener("keydown", keydown);
-    target.removeEventListener("keyup", keyup);
-    target.removeEventListener(blurType, onBlur);
-    root?.removeEventListener("keyup", keyup);
-    root?.removeEventListener("blur", releaseAll);
-    releaseAll();
+    const errors: unknown[] = [];
+    for (const [eventTarget, type, listener] of listeners) {
+      try {
+        eventTarget.removeEventListener(type, listener);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    try {
+      releaseAll();
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, "Failed to unbind shortcuts.");
   };
 }

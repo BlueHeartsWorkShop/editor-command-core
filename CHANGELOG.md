@@ -8,6 +8,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+### Added
+
+- **Core & Error Handling**: Exported reusable `EventEmitter<TEvent>` and added injectable `onError?: (error: unknown) => void` across `StoreEmitter`, `PriorityCommandQueue`, `HistoryManager`, `ToolsetManager`, and `EditorCore` (falling back to `reportAsyncError`).
+- **Headless `EditorCore`**: Made `EditorCoreConfig.toolset` optional so document/headless editors can compose `queue + history` without defining tools.
+- **Queue ↔ History `AbortSignal` Propagation**: Added optional `signal?: AbortSignal` support to `HistoryCommand.execute/undo/redo`, `TransactionContext`, `HistoryManager.execute()`, and `HistoryManager.transaction()`, wired through `EditorCore.executeQueued()` and `EditorCore.transactionQueued()` so cancellations abort before commit and roll back executed transaction steps.
+- **Winding-Down Drain**: Added `PriorityCommandQueue.drain({ includeCancelled?: boolean })` to wait for cancelled async commands that are still settling.
+
+### Changed
+
+- **Modular Internal Architecture**: Reorganized `src/` into cohesive `core/`, `queue/`, `history/`, `toolset/`, `shortcuts/`, and `adapters/` modules (decomposing `HistoryManager` into `types`, `merge`, `eviction`, `transaction`, and `history-manager`, and extracting `RingBuffer` and `adapters/shared.ts`) while keeping all `.`, `./react`, `./vue`, `./svelte` exports and `"sideEffects": false` 100% backward compatible.
+- **Snapshot Performance & Memory**: Switched `ToolsetManager` to `lazy: true` snapshot evaluation, added structural version caching for frozen `undoStack`, `redoStack`, and `recentEvents` arrays (avoiding `O(N)` re-allocations on scalar-only changes), and cleared cached snapshot references in `StoreEmitter.dispose()`.
+- **Shortcut SSOT**: Removed ~110 lines of duplicated keyboard shortcut logic from `ToolsetManager.bindShortcuts()` by delegating to `shortcuts/shortcuts.ts`.
+- **React Concurrent Safety**: Removed render-phase ref mutations in `src/adapters/react.ts` and tracked `{ store, selector, isEqual, selected }` in the committed ref so selector switches with custom equality never return stale objects.
+
+### Fixed
+
+- **ToolsetManager Constructor Ordering**: Initialized `StoreEmitter` before invoking `initial.onEnter()` so `getSnapshot()` and `refresh()` work safely inside `onEnter`.
+- **ToolsetManager `dispose()` Resource Leak**: Isolated individual `unbind()` errors with `try/catch` and `finally` so remaining unbinds, event clearing, and `store.flush()`/`store.dispose()` always execute.
+- **ToolsetManager `getSnapshot()` Purity**: Deferred `flushReleased()` during `getSnapshot()` to a guarded microtask so `useSyncExternalStore` reads stay pure in React Concurrent Mode.
+- **PriorityCommandQueue `dispose()` Ordering**: Preserved visible `runningCount` while pending cancellation events fire before finalizing `running.clear()` and `resolveDrains()`.
+
 ## [0.2.2] - 2026-12-28
 
 ### Fixed
@@ -114,7 +137,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - ESM and CommonJS builds with type declarations.
 - Bilingual (English/Korean) documentation site and interactive demo.
 
-[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.2...v0.1.3

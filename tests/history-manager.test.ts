@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { HistoryManager, type HistoryCommand } from "../src/history-manager";
-import { DISPOSE_SYMBOL } from "../src/store";
+import { HistoryManager } from "../src/history/history-manager";
+import type { HistoryCommand } from "../src/history/types";
+import { DISPOSE_SYMBOL } from "../src/core/store";
 
 function add(log: string[], name: string, extra: Partial<HistoryCommand> = {}): HistoryCommand {
   return {

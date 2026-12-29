@@ -8,6 +8,29 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+### 추가
+
+- **코어 & 오류 처리**: 재사용 가능한 `EventEmitter<TEvent>`를 공개하고 `StoreEmitter`, `PriorityCommandQueue`, `HistoryManager`, `ToolsetManager`, `EditorCore`에 주입 가능한 `onError?: (error: unknown) => void` 옵션을 추가했습니다(미지정 시 `reportAsyncError` 폴백).
+- **헤드리스 `EditorCore`**: `EditorCoreConfig.toolset`을 선택적(optional)으로 완화해 도구 정의 없이 `queue + history` 조합만으로 헤드리스/문서 에디터를 구성할 수 있습니다.
+- **큐 ↔ 히스토리 `AbortSignal` 전파**: `HistoryCommand.execute/undo/redo`, `TransactionContext`, `HistoryManager.execute()`, `HistoryManager.transaction()`에 선택적 `signal?: AbortSignal` 지원을 추가하고 `EditorCore.executeQueued()`/`transactionQueued()`에 연결해 커밋 직전 취소 시 실행을 중단하고 이미 실행된 트랜잭션 단계를 롤백합니다.
+- **취소 정리 대기 `drain`**: `PriorityCommandQueue.drain({ includeCancelled?: boolean })` 옵션을 추가해 취소 후 정리 중인(winding-down) 비동기 작업 완료까지 안전하게 대기할 수 있습니다.
+
+### 변경
+
+- **내부 모듈 구조 개편**: `src/`를 단일 책임 기준의 `core/`, `queue/`, `history/`, `toolset/`, `shortcuts/`, `adapters/` 모듈로 재편했습니다(`HistoryManager`를 `types`/`merge`/`eviction`/`transaction`/`history-manager`로 분해, `RingBuffer` 및 `adapters/shared.ts` 추출). 기존 `.`, `./react`, `./vue`, `./svelte` 공개 export와 `"sideEffects": false`는 100% 하위 호환을 유지합니다.
+- **스냅샷 성능·메모리 최적화**: `ToolsetManager`를 `lazy: true` 지연 평가로 통일하고, `undoStack`/`redoStack`/`recentEvents`에 변경 버전 캐싱을 도입해 스칼라 상태 변경 시 `O(N)` 배열 재할당을 제거했으며, `StoreEmitter.dispose()` 시 캐시된 스냅샷 참조를 해제합니다.
+- **단축키 단일 진실 공급원(SSOT)**: `ToolsetManager.bindShortcuts()`의 ~110줄 중복 단축키 로직을 제거하고 `shortcuts/shortcuts.ts`에 위임하도록 통합했습니다.
+- **React Concurrent 안전화**: `src/adapters/react.ts`의 렌더 중 ref 직접 변이를 제거하고 committed ref에 `{ store, selector, isEqual, selected }`를 함께 추적해 custom `isEqual` 사용 중 selector 전환 시 stale 객체가 반환되지 않도록 개선했습니다.
+
+### 수정
+
+- **ToolsetManager 생성자 초기화 순서**: `initial.onEnter()` 호출 이전에 `StoreEmitter`를 초기화해 `onEnter` 내부에서 `getSnapshot()`/`refresh()`가 안전하게 동작하도록 수정했습니다.
+- **ToolsetManager `dispose()` 리소스 누수**: 개별 `unbind()` 호출을 `try/catch`와 `finally`로 감싸 앞선 해제 오류가 발생해도 나머지 바인딩·이벤트·`store.flush()`/`store.dispose()`가 모두 실행되도록 보장했습니다.
+- **ToolsetManager `getSnapshot()` 순수성**: `getSnapshot()` 중 지연된 `flushReleased()`를 중복 방지 마이크로태스크로 예약해 React Concurrent Mode에서 `useSyncExternalStore` 읽기가 순수하게 유지되도록 수정했습니다.
+- **PriorityCommandQueue `dispose()` 정리 순서**: `clearPending()` 이벤트 발행 중 `runningCount`가 조기에 0으로 보이지 않도록 대기 항목 정리와 실행 중 항목 abort 이후 `running.clear()` 및 `resolveDrains()`를 마무리하도록 조정했습니다.
+
 ## [0.2.2] - 2026-12-28
 
 ### 수정
@@ -114,7 +137,9 @@
 - 타입 선언을 포함한 ESM·CommonJS 빌드.
 - 영문·한국어 문서 사이트와 인터랙티브 데모.
 
-[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/BlueHeartsWorkShop/editor-command-core/compare/v0.1.2...v0.1.3

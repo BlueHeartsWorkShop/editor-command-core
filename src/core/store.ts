@@ -1,4 +1,4 @@
-import { reportAsyncError } from "./report-error.js";
+import { resolveErrorHandler } from "./report-error.js";
 
 declare global {
   // Lets the published types resolve without the "ESNext.Disposable" lib.
@@ -39,13 +39,15 @@ export interface StoreEmitterOptions {
    * or a notification flush with active listeners.
    */
   lazy?: boolean;
+  onError?: (error: unknown) => void;
 }
 
 export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
   private readonly listeners = new Set<StoreListener>();
   private readonly batchNotifications: boolean;
   private readonly lazy: boolean;
-  private snapshot!: TSnapshot;
+  private readonly onError: (error: unknown) => void;
+  private snapshot?: TSnapshot;
   private hasSnapshot = false;
   private dirty = false;
   private lastNotified: TSnapshot | undefined;
@@ -63,6 +65,7 @@ export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
       ? options
       : (options.batchNotifications ?? true);
     this.lazy = typeof options === "boolean" ? false : (options.lazy ?? false);
+    this.onError = resolveErrorHandler(typeof options === "boolean" ? undefined : options.onError);
     if (this.lazy) {
       this.dirty = true;
     } else {
@@ -74,7 +77,7 @@ export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
 
   getSnapshot = (): TSnapshot => {
     if (this.dirty) this.materialize();
-    return this.snapshot;
+    return this.snapshot as TSnapshot;
   };
 
   subscribe = (listener: StoreListener): Unsubscribe => {
@@ -88,10 +91,12 @@ export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
     return () => this.listeners.delete(subscription);
   };
 
-  invalidate(): void {
+  /** Optionally refresh immediately for active subscribers while leaving notifications batched. */
+  invalidate(eagerWithListeners = false): void {
     if (this.lazy) {
       this.dirty = true;
       if (this.disposed) return;
+      if (eagerWithListeners && this.listeners.size > 0) this.materialize();
       this.scheduleFlush();
       return;
     }
@@ -99,6 +104,7 @@ export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
     if (this.hasSnapshot && Object.is(snapshot, this.snapshot)) return;
     this.snapshot = freeze(snapshot);
     this.hasSnapshot = true;
+    this.dirty = false;
     if (this.disposed) return;
     this.scheduleFlush();
   }
@@ -121,7 +127,7 @@ export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
           try {
             listener();
           } catch (error) {
-            reportAsyncError(error);
+            this.onError(error);
           }
         }
       }
@@ -134,6 +140,11 @@ export class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
     this.disposed = true;
     this.pending = false;
     this.listeners.clear();
+    this.lastNotified = undefined;
+    this.hasNotified = false;
+    this.snapshot = undefined;
+    this.hasSnapshot = false;
+    this.dirty = true;
   }
 
   [DISPOSE_SYMBOL](): void {

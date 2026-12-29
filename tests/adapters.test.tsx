@@ -4,9 +4,9 @@ import { effectScope } from "vue";
 import * as react from "../src/adapters/react";
 import * as svelte from "../src/adapters/svelte";
 import * as vue from "../src/adapters/vue";
-import { PriorityCommandQueue } from "../src/command-queue";
-import { HistoryManager } from "../src/history-manager";
-import { ToolsetManager } from "../src/toolset-manager";
+import { PriorityCommandQueue } from "../src/queue/command-queue";
+import { HistoryManager } from "../src/history/history-manager";
+import { ToolsetManager } from "../src/toolset/toolset-manager";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(cleanup);
