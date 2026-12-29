@@ -134,10 +134,10 @@ await second.promise; // "new"
 queue.pause();            // 실행 중인 커맨드는 끝까지 실행, 대기 커맨드는 보류
 queue.resume();
 queue.clear("reset");     // 대기 중인 커맨드만 취소
-await queue.drain();      // 대기·실행 중인 커맨드가 없으면 resolve
+await queue.drain({ includeCancelled: true }); // 취소된 작업이 끝날 때까지도 대기
 ```
 
-대기 커맨드가 있는 일시정지 상태의 큐에서 `drain()`은 resume하거나 clear한 뒤에야 resolve됩니다. `autoStart: false`로 만들면 일시정지 상태로 시작합니다.
+기본 `drain()`은 대기 중인 커맨드와 취소되지 않은 실행 중 커맨드를 기다립니다. 취소된 작업의 정리나 롤백까지 기다리려면 위처럼 `includeCancelled`를 지정하세요. 일시정지 상태에 대기 커맨드가 남아 있으면 두 방식 모두 `resume()` 또는 `clear()` 이후에 완료될 수 있습니다. `autoStart: false`로 큐를 일시정지 상태에서 시작합니다.
 
 ## HistoryManager
 
@@ -271,11 +271,11 @@ const unsubscribe = history.subscribe(() => {
 
 알림은 microtask 단위로 묶입니다. 매니저 중에서는 큐만 `batchNotifications: false` 옵션을 노출합니다(직접 생성한 `StoreEmitter`에서도 설정 가능).
 
-## v0.2.0 새 기능
+## 매니저 조합과 생명주기 {#v0-2-0-새-기능}
 
 ### 하나의 퍼사드: `createEditorCore`
 
-`EditorCore`는 큐, 히스토리, 도구 모음을 묶습니다. 각 부분은 준비된 인스턴스 또는 옵션을 받습니다.
+`EditorCore`는 큐, 히스토리, 선택적 도구 모음을 조합합니다. 각 부분은 기존 인스턴스나 새 인스턴스의 설정을 받습니다. `createEditorCore()`로 기본 큐와 히스토리만 만들 수 있습니다. 아래 예제는 도구 모음도 구성합니다.
 
 ```ts
 import { CommandPriority, createEditorCore, type HistoryCommand } from "editor-command-core";
@@ -309,9 +309,47 @@ await editor.transactionQueued("Align nodes", async (tx) => {
 editor.dispose(); // toolset, queue, then history
 ```
 
+### 큐에서 실행한 히스토리 작업 취소
+
+`executeQueued(command, options)`와 `transactionQueued(label, fn, options)`는 큐 작업의 신호를 히스토리에 전달합니다. `options.signal`에 외부 신호를 넘기거나 핸들의 `cancel()`을 호출하면 큐가 작업의 신호를 abort합니다. 히스토리를 직접 사용한다면 `history.execute(command, { signal })` 또는 `history.transaction(label, fn, { signal })`을 호출하세요. 트랜잭션 콜백과 중첩 콜백에서는 `tx.signal`로 이 신호를 읽을 수 있습니다.
+
+다음 예제는 커맨드가 적용된 뒤 커밋하기 전에 취소되도록 구성합니다. 큐 핸들은 즉시 reject되고, 히스토리는 이미 실행을 마친 커맨드를 롤백합니다. 롤백의 `undo`에는 취소된 신호가 전달되지 않습니다.
+
+```ts
+import { CommandCancelledError, createEditorCore } from "editor-command-core";
+
+const editor = createEditorCore();
+const controller = new AbortController();
+let x = 0;
+
+const handle = editor.transactionQueued("Move shape", async (tx) => {
+  await tx.execute({
+    label: "Move right",
+    execute(signal) {
+      signal?.throwIfAborted();
+      x += 10;
+    },
+    undo() {
+      x -= 10;
+    },
+  });
+  controller.abort();
+}, { signal: controller.signal });
+
+try {
+  await handle.promise;
+} catch (error) {
+  if (!(error instanceof CommandCancelledError)) throw error;
+}
+
+await editor.queue.drain({ includeCancelled: true });
+// x === 0, editor.history.getSnapshot().canUndo === false
+editor.dispose();
+```
+
 ### `onEvent`로 텔레메트리·로깅
 
-`onEvent`는 큐, 히스토리, 도구 모음에 있습니다. 리스너는 동결된 타입 이벤트를 받고, throw 하는 리스너가 다른 리스너에 영향을 주지 않습니다.
+`onEvent`는 큐, 히스토리, 도구 모음에서 동결된 타입 이벤트를 전달합니다. 리스너가 에러를 던지면 `onError`로 전달하고 나머지 리스너를 호출합니다. `EditorCore`의 `onError`는 새 매니저의 기본값으로 사용되며, 매니저마다 덮어쓸 수 있습니다. 핸들러를 생략하면 내부 `reportAsyncError`가 전역 `reportError`를 사용하거나 microtask에서 에러를 던집니다. 자체 이벤트에는 루트에서 가져온 `EventEmitter<TEvent>`를 사용할 수 있습니다.
 
 ```ts
 const stopQueue = editor.queue.onEvent((event) => {
@@ -352,7 +390,7 @@ await history.execute({
 });
 ```
 
-훅의 에러는 비동기로 보고되며 히스토리를 깨뜨리지 않습니다. 롤백·복구 단계가 실패하면 `RollbackFailureError`(`code === "ROLLBACK_FAILURE"`)로 reject 되며, 문서가 히스토리 커서와 더 이상 일치하지 않을 수 있다는 뜻입니다.
+퇴출 훅의 에러는 설정된 에러 핸들러에 전달되며 히스토리는 계속 동작합니다. 롤백·복구 단계가 실패하면 `RollbackFailureError`(`code === "ROLLBACK_FAILURE"`)로 reject 되며, 문서가 히스토리 커서와 더 이상 일치하지 않을 수 있다는 뜻입니다.
 
 ### 단독 단축키
 
@@ -393,7 +431,7 @@ unbind(); // removes listeners and ends any active hold
 | `PriorityCommandQueue` | 대기·실행 중인 커맨드를 취소하며, 이후 `enqueue`는 throw합니다. |
 | `HistoryManager` | 이후 작업과 아직 시작하지 않은 작업이 reject됩니다. |
 | `ToolsetManager` | 단축키 바인딩을 해제하고 리스너를 제거합니다. |
-| `EditorCore` | 도구 모음, 큐, 히스토리 순으로 해제하며 모인 에러를 다시 던집니다(여럿이면 `AggregateError`). |
+| `EditorCore` | 도구 모음이 있으면 먼저 해제하고, 이어서 큐와 히스토리를 해제합니다. 모인 에러를 다시 던집니다(여럿이면 `AggregateError`). |
 
 ## 트러블슈팅 및 레시피
 
@@ -432,7 +470,7 @@ try {
 
 ### 동적 `ToolsetManager` 가드
 
-생성 시 `initial.onEnter`가 `canActivate`보다 먼저 실행되므로 공유 컨텍스트는 `onEnter`에서 초기화해도 됩니다. 이후 외부 `context`가 바뀌면 `toolset.refresh()`를 호출해 `availableTools`를 갱신하세요.
+생성자는 초기 도구의 `onEnter`를 호출합니다. `availableTools`에 사용하는 `canActivate` 검사는 스냅샷을 계산할 때 실행되므로 `onEnter`에서 공유 상태를 초기화할 수 있습니다. 외부 `context`를 변경한 뒤에는 `toolset.refresh()`로 스냅샷을 갱신하세요.
 
 ## 다음 문서
 

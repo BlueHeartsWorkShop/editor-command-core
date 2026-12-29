@@ -5,12 +5,29 @@
 ```text
 IndexedBinaryHeap ──▶ PriorityCommandQueue ─┐
                          HistoryManager ────┼─▶ StoreEmitter ──▶ ExternalStore ──▶ adapters
-                         ToolsetManager ────┘   (lazy: queue, history)
+                         ToolsetManager ────┘   (lazy snapshots)
                               ▲  shortcuts (bindShortcuts)
-                    EditorCore (optional facade over all three)
+                    EditorCore (queue + history + optional toolset)
 ```
 
-세 매니저는 서로 의존하지 않고 스토어 계층만 공유합니다. `EditorCore`는 그 위의 선택적 조합 계층입니다.
+세 매니저는 독립적으로 사용할 수 있으며 스토어와 이벤트 기본 요소를 공유합니다. `EditorCore`는 이들을 조합하는 계층입니다.
+
+## 모듈 구성 (v0.3.0)
+
+v0.3.0의 내부 모듈은 `src/` 아래에 역할별로 배치됩니다.
+
+```text
+src/
+  index.ts
+  core/       store.ts, event-emitter.ts, report-error.ts, editor-core.ts
+  queue/      binary-heap.ts, ring-buffer.ts, command-queue.ts
+  history/    types.ts, merge.ts, eviction.ts, transaction.ts, history-manager.ts
+  toolset/    toolset-manager.ts
+  shortcuts/  shortcuts.ts
+  adapters/   shared.ts, react.ts, vue.ts, svelte.ts
+```
+
+패키지는 ESM과 CommonJS에서 공개 진입점 네 개(`.`, `./react`, `./vue`, `./svelte`)를 제공하며 `sideEffects: false`를 선언합니다. 루트 진입점은 `src/index.ts`이고, 프레임워크별 진입점은 각각의 어댑터 모듈입니다.
 
 ## BinaryHeap과 FIFO 동률 처리
 
@@ -46,7 +63,7 @@ queued ──▶ running ──▶ completed
 - 병합은 대기 중인 커맨드만 대상으로 합니다. 대체 커맨드는 기존 `sequence`를 재사용하고 `min(이전, 새)` 우선순위를 가지므로, 갱신이 반복되어도 해당 key가 밀려나지 않습니다.
 - 대체된 Promise는 `CommandCoalescedError`로 reject됩니다. `cancelledCount`에는 포함되지 않습니다.
 - 취소하면 Promise가 `CommandCancelledError`로 reject되고 `execute`에 전달한 signal이 abort됩니다. 이후 그 커맨드의 결과나 에러는 무시됩니다.
-- 취소된 실행 중 커맨드도 `execute`가 끝날 때까지 슬롯을 차지합니다. 그래야 동시 실행 제한이 실제와 일치합니다.
+- 취소된 실행 중 커맨드도 `execute`가 끝날 때까지 동시 실행 슬롯을 차지합니다. `drain({ includeCancelled: true })`는 이 작업까지 기다립니다.
 - 각 커맨드는 정확히 하나의 최종 상태로 끝납니다.
 
 ## 직렬화된 히스토리
@@ -98,25 +115,25 @@ queued ──▶ running ──▶ completed
 
 ## 지연(lazy) StoreEmitter (v0.2.0)
 
-`StoreEmitter`는 `boolean | StoreEmitterOptions`(`batchNotifications`, `lazy`)를 받습니다. lazy 모드에서 `invalidate()`는 스냅샷을 dirty로 표시하고 알림만 예약합니다. 스냅샷은 `getSnapshot()` 호출 시, 또는 flush가 리스너에게 도달할 때 다시 만들어집니다. 구독자도 읽기도 없으면 큐에 활동이 몰려도 스냅샷을 전혀 만들지 않습니다. 다시 만든 스냅샷이 마지막으로 알린 것과 동일하면 flush는 리스너를 호출하지 않습니다. `PriorityCommandQueue`와 `HistoryManager`는 lazy이고 `ToolsetManager`는 즉시(eager) 방식입니다.
+`StoreEmitter`는 `boolean | StoreEmitterOptions`를 받습니다. 세 매니저 모두 `lazy: true`를 사용합니다. lazy 모드의 `invalidate()`는 스냅샷을 dirty로 표시하고 알림을 예약합니다. 이후 스냅샷을 읽거나 활성 리스너에 알림을 전달할 때 다시 계산합니다. `ToolsetManager`는 상태 변경 시 `invalidate(true)`를 사용해 구독자가 있으면 스냅샷과 `availableTools`를 즉시 계산하고 알림은 microtask 단위로 묶습니다.
 
 참조 안정성은 그대로입니다. 변경 사이에는 `getSnapshot()`이 같은 동결 객체를 반환합니다.
 
 ## 단축키 엔진 (v0.2.0)
 
-키 처리 헬퍼는 독립 모듈에 있습니다: `parseShortcut`, `matchesShortcut`, `bindShortcuts`와 대상 판별 헬퍼. `ToolsetManager.bindShortcuts`는 이 모듈의 `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget`, `getOwnerWindow` 헬퍼를 재사용하되, 임시 도구 프레임과 지연 해제를 매니저의 `busy` 플래그와 조율하기 위해 자체 키보드/포커스 리스너 루프를 구현합니다. press 바인딩은 keydown에서 `onPress`를 호출합니다. hold 바인딩은 keydown에서 `onHoldStart`, keyup·blur/focusout·unbind 시 `onHoldEnd`를 정확히 한 번 호출하며, `onHoldStart` 실행 중에 키를 놓아도 마찬가지입니다.
+`ToolsetManager.bindShortcuts`는 독립 `bindShortcuts` 엔진을 사용합니다. 홀드 해제 시 임시 도구 프레임에 표시하고, 매니저가 busy 상태를 벗어나면 스택 맨 위에 있는 해제된 프레임부터 제거합니다. 일반 누름 바인딩은 keydown에서 `onPress`를 호출합니다. 일반 홀드 바인딩은 keydown에서 `onHoldStart`를, keyup·blur/focusout·unbind 중 먼저 발생한 시점에 `onHoldEnd`를 한 번 호출합니다.
 
 ## EditorCore 퍼사드 (v0.2.0)
 
 ```text
 EditorCore ── queue    (PriorityCommandQueue)
            ├─ history  (HistoryManager)
-           └─ toolset  (ToolsetManager)
-executeQueued / transactionQueued: 큐 작업 ──▶ history.execute / history.transaction
+           └─ toolset  (optional ToolsetManager)
+executeQueued / transactionQueued: 큐 작업 ──AbortSignal──▶ history.execute / history.transaction
 dispose(): toolset ▶ queue ▶ history
 ```
 
-`EditorCore`는 자체 상태가 없습니다. 큐잉 헬퍼 덕분에 히스토리 작업이 큐의 우선순위·취소·병합 규칙을 따릅니다. 해제 시 세 매니저를 모두 시도한 뒤 모인 에러를 던집니다.
+`EditorCore`는 도구 모음 없이 큐와 히스토리만 조합할 수 있습니다. 두 큐잉 헬퍼는 큐 작업의 신호를 히스토리에 전달합니다. 히스토리는 작업 시작 전과 커밋 전에 취소를 확인하고, 커밋 전에 취소되면 이미 실행을 마친 커맨드를 롤백합니다. 롤백은 취소된 신호 없이 수행합니다. 해제 시 존재하는 매니저를 모두 해제하려고 시도한 뒤 모인 에러를 던집니다.
 
 ## 이벤트와 생명주기 흐름 (v0.2.0)
 
@@ -124,20 +141,19 @@ dispose(): toolset ▶ queue ▶ history
 
 1. 상태 변경이 내부 상태를 갱신하고 `store.invalidate()`를 호출합니다.
 2. `emitEvent`는 같은 작업 안에서 상태가 최신인 뒤에 실행되므로, 이벤트 리스너 안에서 `getSnapshot()`을 호출하면 이미 변경이 반영돼 있습니다.
-3. 이벤트 객체는 동결되어 리스너 집합의 복사본에 전달됩니다. 발행 도중 제거된 리스너는 건너뛰고, throw 한 리스너는 `reportError`(없으면 microtask에서 재throw)로 보고되며 다른 리스너에 영향이 없습니다.
-4. 스냅샷 구독자는 이후 microtask에서 알림을 받습니다.
+3. 루트에서 공개하는 `EventEmitter<TEvent>`는 이벤트를 동결하고 리스너 집합의 복사본에 동기적으로 전달합니다. 발행 도중 제거된 리스너는 건너뛰고, 리스너 에러는 나머지 전달에 영향을 주지 않고 `onError`로 전달됩니다.
+4. 기본 설정에서 스냅샷 구독자는 microtask로 묶인 알림을 받습니다.
 
-히스토리 퇴출: 항목이 스택을 떠나면(`"depth"`, `"branch"`, `"clear"`, `"dispose"`) `command.dispose()`, `onEvict`, `"evict"` 이벤트 순으로 실행됩니다. 병합된 항목은 두 커맨드의 정리 함수를 모두 가집니다. 진행 중인 커맨드가 있는 상태에서 `dispose()`가 호출되면 그 커맨드도 같은 방식(`"dispose"`)으로 폐기되고, 해제 이후에는 이벤트를 발생시키지 않으며 `savedCursor`는 건드리지 않습니다.
+스토어와 매니저는 공통 에러 핸들러를 사용합니다. `EditorCore`의 `onError`는 새로 생성하는 매니저의 기본값이고, 각 매니저에서 재정의할 수 있습니다. 핸들러가 없거나 사용자 핸들러가 에러를 던지면 내부 `reportAsyncError`가 전역 `reportError` 또는 microtask를 통해 보고합니다.
 
-`dispose()` 시 각 매니저는 마지막 `dispose` 이벤트(히스토리·도구 모음)를 발생시키고, 리스너를 비우고, 마지막 스냅샷을 발행한 뒤 스토어를 해제하므로 구독자는 최종 유휴 상태를 받습니다.
+히스토리 퇴출: 항목이 스택을 떠나면(`"depth"`, `"branch"`, `"clear"`, `"dispose"`) `command.dispose()`, `onEvict`, `"evict"` 이벤트 순으로 실행됩니다. 기본 병합에서는 두 커맨드의 정리 함수를 모두 보관합니다. 진행 중인 커맨드가 있는 상태에서 `dispose()`가 호출되면 그 커맨드도 같은 방식(`"dispose"`)으로 폐기되고, 해제 이후에는 이벤트를 발생시키지 않으며 `savedCursor`는 건드리지 않습니다.
+
+`dispose()` 중 히스토리와 도구 모음은 마지막 `dispose` 이벤트를 발생시킵니다. 각 매니저는 이벤트 리스너를 제거하고 스토어 알림을 flush한 뒤 스토어를 해제합니다.
 
 ## 알림과 스냅샷
 
-상태가 바뀌면 `invalidate()`가 리스너에게 알릴 microtask 하나를 예약합니다(eager 모드인 `ToolsetManager`는 동결 스냅샷을 동기적으로 만들고, lazy 모드인 `PriorityCommandQueue`와 `HistoryManager`는 `getSnapshot()` 호출 또는 활성 리스너 flush 시점에 다시 만듭니다).
+변경 후 읽으면 최신 스냅샷을 얻고, 변경 사이에는 동일한 얕게 동결된 객체를 받습니다. 히스토리의 `undoStack`과 `redoStack`, 큐의 `recentEvents`는 각각 구조 버전을 사용해 해당 스택이나 이벤트 로그가 바뀔 때만 동결 배열을 다시 만듭니다. 따라서 `isBusy`나 `isPaused`처럼 배열과 무관한 값이 바뀌어도 배열 참조는 유지됩니다.
 
-- 변경 직후의 `getSnapshot()`은 항상 최신입니다.
-- 같은 tick의 여러 변경은 알림 한 번으로 묶입니다.
-- 변경이 없으면 `getSnapshot()`은 같은 객체를 반환합니다. `useSyncExternalStore`는 렌더 루프를 피하기 위해 이 참조 안정성을 요구합니다.
-- 리스너 하나가 throw해도 나머지는 실행되며, 에러는 별도 microtask에서 다시 throw됩니다.
+`ToolsetManager.getSnapshot()`은 읽는 동안 임시 도구를 스택에서 제거하거나 전환 훅을 실행하는 대신, 스택 맨 위에서 해제를 기다리는 프레임이 있으면 microtask 하나를 예약합니다. 해당 읽기는 현재 스냅샷을 반환하고, microtask에서 해제를 처리해 다음 스냅샷에 반영합니다.
 
-스냅샷은 얕게 동결되며, 내부 배열은 동결된 복사본입니다.
+React 어댑터는 `useSyncExternalStore`에 전달하는 getter의 로컬 캐시로 `selector`와 `isEqual`을 추적합니다. 커밋된 선택 값은 effect에서 기록하므로 동시 렌더링 중에 공유 ref를 변경하지 않습니다.

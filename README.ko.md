@@ -22,22 +22,20 @@
 
 세 클래스 모두 `subscribe()`와 `getSnapshot()`을 제공하므로 어떤 UI 계층에서도 외부 스토어로 쓸 수 있습니다. 스토어 알림은 기본적으로 microtask 단위로 묶여 전달됩니다.
 
-## v0.2.0 새 기능
+## v0.3.0 새 기능
 
-- **`EditorCore` / `createEditorCore`**: 큐, 히스토리, 도구 모음을 묶는 선택적 퍼사드. `executeQueued`, `transactionQueued`, 단일 `dispose()`를 제공합니다.
-- **`IndexedBinaryHeap` + 링 버퍼**: 큐가 대기 커맨드를 키 기반 힙(조회 O(1), 갱신·삭제 O(log n))에, 이벤트 로그를 O(1) 링 버퍼에 보관합니다.
-- **lazy `StoreEmitter`** (`{ lazy: true }`): 큐와 히스토리 모두 스냅샷을 읽거나 리스너에 전달할 때만 다시 만듭니다.
-- **독립 단축키**: `bindShortcuts`, `parseShortcut`, `matchesShortcut`과 대상 헬퍼를 도구 모음 없이 사용할 수 있습니다.
-- **타입 있는 `onEvent` 훅**: `PriorityCommandQueue`, `HistoryManager`, `ToolsetManager`.
-- **자원 생명주기**: `HistoryCommand.dispose`, `HistoryManagerOptions.onEvict`, export 된 `RollbackFailureError`.
-- **React / Vue / Svelte 어댑터**가 `selector`와 사용자 정의 `isEqual`을 받습니다. React에서는 selector 참조를 안정적으로 유지하세요.
+- **헤드리스 `EditorCore`**는 도구를 정의하지 않고도 큐와 히스토리를 조합합니다.
+- **취소 전파**로 `executeQueued`와 `transactionQueued`가 큐의 `AbortSignal`을 히스토리에 전달합니다. 커밋 전에 취소되면 실행을 마친 커맨드를 롤백합니다. `drain({ includeCancelled: true })`는 취소된 작업이 마무리될 때까지 기다립니다.
+- **이벤트와 에러 처리**를 위해 루트에서 `EventEmitter<TEvent>`를 내보냅니다. `StoreEmitter`, 각 매니저, `EditorCore`에 `onError`를 지정할 수 있습니다.
+- **스냅샷**은 세 매니저 모두 지연 계산하며, 각 히스토리 스택과 큐의 최근 이벤트 배열은 구조가 바뀔 때만 다시 만듭니다. 도구 모음의 스냅샷 읽기 중 감지한 임시 도구 해제는 microtask에서 처리합니다. React 어댑터는 렌더 중 공유 ref를 변경하지 않고 `selector`와 `isEqual`을 추적합니다.
+- **모듈 구조**는 `src/`에서 역할별로 구성됩니다. 패키지의 공개 진입점은 `.`, `./react`, `./vue`, `./svelte`이며 `sideEffects: false`를 선언합니다.
 
 ```ts
 import { createEditorCore } from "editor-command-core";
 
 const editor = createEditorCore({
   history: { maxDepth: 100, onEvict: (command, reason) => console.debug(command.label, reason) },
-  toolset: { initialTool: "select", context: {}, tools: [{ id: "select" }, { id: "pan" }] },
+  onError: (error) => console.error(error),
 });
 
 editor.queue.onEvent((event) => console.debug(event.status, event.id));
@@ -201,14 +199,14 @@ const snapshot = useHistory(history);
 
 ### `PriorityCommandQueue`
 
-옵션: `concurrency`(1), `maxEventLog`(50), `autoStart`(true), `batchNotifications`(true).
+옵션: `concurrency`(1), `maxEventLog`(50), `autoStart`(true), `batchNotifications`(true), `onError`.
 
 | 멤버 | 설명 |
 | --- | --- |
 | `enqueue(command)` | `{ id, promise, cancel }`을 반환합니다. 커맨드는 `execute(signal)`과 선택 항목 `id`, `label`, `priority`, `coalesceKey`, `signal`을 가집니다. |
 | `pause()` / `resume()` | 대기 커맨드 실행을 멈추거나 재개합니다. |
 | `clear(reason?)` | 대기 중인 커맨드를 취소합니다. |
-| `drain()` | 대기·실행 중인 커맨드가 없으면 resolve됩니다. |
+| `drain(options?)` | 대기 중인 커맨드와 취소되지 않은 실행 중 커맨드를 기다립니다. `includeCancelled: true`이면 취소 후 마무리 중인 작업도 기다립니다. |
 | `getSnapshot()` | 각종 카운트, `isPaused`, `isIdle`, `recentEvents`. |
 | `dispose()` | 모두 취소하고 리스너를 해제합니다. |
 
@@ -216,13 +214,13 @@ const snapshot = useHistory(history);
 
 ### `HistoryManager`
 
-옵션: `maxDepth`(Infinity), `mergeWindowMs`(500), `onEvict`.
+옵션: `maxDepth`(Infinity), `mergeWindowMs`(500), `onEvict`, `onError`.
 
 | 멤버 | 설명 |
 | --- | --- |
-| `execute(command)` | `{ label, execute, undo, redo?, mergeKey?, mergeWith?, dispose? }`를 실행하고 기록합니다. |
+| `execute(command, options?)` | `{ label, execute, undo, redo?, mergeKey?, mergeWith?, dispose? }`를 실행하고 기록합니다. `options.signal`로 취소할 수 있습니다. |
 | `undo()` / `redo()` | Promise를 반환하며 작업은 직렬화됩니다. |
-| `transaction(label, fn)` | `tx.execute` 호출들을 항목 하나로 기록합니다. 중첩 `tx.transaction`을 지원합니다. |
+| `transaction(label, fn, options?)` | `tx.execute` 호출들을 항목 하나로 기록합니다. 중첩 `tx.transaction`과 `options.signal`을 지원합니다. |
 | `markSaved()` | 현재 상태를 저장된 상태로 표시합니다(`isDirty`가 false). |
 | `clear()` | 두 스택을 비웁니다. |
 | `getSnapshot()` | `canUndo`, `canRedo`, `isDirty`, `isInTransaction`, `undoStack`, `redoStack` 등. |
@@ -232,7 +230,7 @@ const snapshot = useHistory(history);
 
 ### `ToolsetManager`
 
-설정: `initialTool`, `tools`, `context`, 선택 항목 `transitions`.
+설정: `initialTool`, `tools`, `context`, 선택 항목 `transitions`, `onError`.
 
 | 멤버 | 설명 |
 | --- | --- |
@@ -248,7 +246,7 @@ const snapshot = useHistory(history);
 
 ### `EditorCore`
 
-`createEditorCore({ queue?, history?, toolset })`는 `queue`, `history`, `toolset`, `executeQueued(command, options?)`, `transactionQueued(label, fn, options?)`, `dispose()`를 가진 `EditorCore`를 반환합니다. `onEvent(listener)`는 세 매니저 모두에 있습니다. 독립 단축키 헬퍼: `bindShortcuts`, `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget`, `getOwnerWindow`.
+`createEditorCore({ queue?, history?, toolset?, onError? })`는 `queue`, `history`, 선택적 `toolset`, `executeQueued(command, options?)`, `transactionQueued(label, fn, options?)`, `dispose()`를 가진 `EditorCore`를 반환합니다. `onEvent(listener)`는 세 매니저 모두에 있습니다. 독립 단축키 헬퍼: `bindShortcuts`, `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget`, `getOwnerWindow`.
 
 ### 어댑터
 

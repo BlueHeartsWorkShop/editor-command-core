@@ -9,6 +9,8 @@
 | `editor-command-core/vue` | Vue 3 컴포저블 |
 | `editor-command-core/svelte` | Svelte 스토어 팩토리 |
 
+위 진입점 네 개는 ESM과 CommonJS를 제공하며 패키지는 `sideEffects: false`를 선언합니다.
+
 ## PriorityCommandQueue
 
 ```ts
@@ -18,7 +20,7 @@ class PriorityCommandQueue implements DisposableStore<CommandQueueSnapshot> {
   pause(): void;
   resume(): void;
   clear(reason?: unknown): void;
-  drain(): Promise<void>;
+  drain(options?: { includeCancelled?: boolean }): Promise<void>;
   onEvent(listener: CommandEventListener): Unsubscribe;
   subscribe(listener: StoreListener): Unsubscribe;
   getSnapshot(): CommandQueueSnapshot;
@@ -33,10 +35,11 @@ class PriorityCommandQueue implements DisposableStore<CommandQueueSnapshot> {
 | `maxEventLog` | `number` | `50` | 0 이상의 정수. `0`이면 로그를 끕니다. |
 | `autoStart` | `boolean` | `true` | `false`이면 일시정지 상태로 생성합니다. |
 | `batchNotifications` | `boolean` | `true` | microtask에서 알립니다. |
+| `onError` | `(error: unknown) => void` | — | 리스너 및 내부 정리 에러를 처리합니다. |
 
 `enqueue`는 큐가 dispose된 경우 throw하며, `priority`가 유한하지 않으면 `RangeError`를 던집니다.
 
-**abort 신호를 따르세요.** `execute(signal)`은 `signal`이 abort되면 멈춰야 합니다. 취소하면 handle은 즉시 reject되고 `drain()`도 그 커맨드를 기다리지 않지만, 신호를 무시하는 커맨드는 계속 실행되며 끝날 때까지 concurrency 슬롯을 차지합니다. `dispose()`는 모든 `drain()` 대기를 해제하고 마지막 idle 스냅샷을 전달합니다.
+취소하면 핸들이 즉시 reject되고 `execute(signal)`에 전달된 신호가 abort됩니다. 실행 중인 커맨드는 `execute`가 끝날 때까지 동시 실행 슬롯을 차지합니다. 기본 `drain()`은 대기 중인 커맨드와 취소되지 않은 실행 중 커맨드를 기다립니다. `drain({ includeCancelled: true })`는 취소 후 마무리 중인 작업도 기다리며, 큐를 `dispose()`한 뒤에도 이 조건이 적용됩니다.
 
 ```ts
 interface QueuedCommand<TResult = unknown> {
@@ -76,6 +79,8 @@ interface CommandQueueSnapshot {
 }
 ```
 
+`recentEvents`는 이벤트 로그의 구조 버전이 바뀔 때만 다시 만드는 동결 배열입니다.
+
 ### CommandPriority와 에러
 
 ```ts
@@ -93,10 +98,14 @@ type CommandPriority = number;
 ```ts
 class HistoryManager implements DisposableStore<HistorySnapshot> {
   constructor(options?: HistoryManagerOptions);
-  execute(command: HistoryCommand): Promise<void>;
+  execute(command: HistoryCommand, options?: HistoryExecutionOptions): Promise<void>;
   undo(): Promise<void>;
   redo(): Promise<void>;
-  transaction<T>(label: string, fn: (tx: TransactionContext) => T | Promise<T>): Promise<T>;
+  transaction<T>(
+    label: string,
+    fn: (tx: TransactionContext) => T | Promise<T>,
+    options?: HistoryExecutionOptions,
+  ): Promise<T>;
   markSaved(): void;
   clear(): Promise<void>;
   onEvent(listener: HistoryEventListener): Unsubscribe;
@@ -112,6 +121,7 @@ class HistoryManager implements DisposableStore<HistorySnapshot> {
 | `maxDepth` | `number` | `Infinity` | 0 이상의 정수 또는 `Infinity`. |
 | `mergeWindowMs` | `number` | `500` | 0 이상의 유한한 수. |
 | `onEvict` | `(command, reason) => void` | — | 커맨드가 퇴출될 때 호출(`"depth"`, `"branch"`, `"clear"`, `"dispose"`). [이벤트와 퇴출](#이벤트와-퇴출) 참고. |
+| `onError` | `(error: unknown) => void` | — | 리스너 및 퇴출 훅 에러를 처리합니다. |
 
 `clear()`는 아무것도 되돌리지 않고 두 스택을 비웁니다. dirty 문서는 dirty 상태로 남습니다. `dispose()` 이후의 `clear()`는 다른 변경 메서드처럼 reject됩니다.
 
@@ -125,14 +135,15 @@ interface HistoryCommand {
   label: string;
   mergeKey?: string;
   timestamp?: number;          // 기본값 Date.now()
-  execute(): void | Promise<void>;
-  undo(): void | Promise<void>;
-  redo?(): void | Promise<void>;
+  execute(signal?: AbortSignal): void | Promise<void>;
+  undo(signal?: AbortSignal): void | Promise<void>;
+  redo?(signal?: AbortSignal): void | Promise<void>;
   mergeWith?(next: HistoryCommand): HistoryCommand;
   dispose?(): void;            // called when the entry is evicted
 }
 
 interface TransactionContext {
+  readonly signal?: AbortSignal;
   execute(command: HistoryCommand): Promise<void>;
   transaction<T>(label: string, fn: (tx: TransactionContext) => T | Promise<T>): Promise<T>;
 }
@@ -159,19 +170,28 @@ interface HistorySnapshot {
   redoStack: readonly HistoryEntryMeta[];
 }
 
+interface HistoryExecutionOptions {
+  signal?: AbortSignal;
+}
+
 interface HistoryManagerOptions {
+  onError?: (error: unknown) => void;
   maxDepth?: number;
   mergeWindowMs?: number;
   onEvict?: (command: HistoryCommand, reason: HistoryEvictReason) => void;
 }
 ```
 
+`execute(command, { signal })`과 `transaction(label, fn, { signal })`은 시작 전과 커밋 전에 취소를 확인합니다. 신호는 커맨드의 `execute`, `tx.signal`, 중첩 트랜잭션에 전달됩니다. 커밋 전 취소 시 실행을 마친 커맨드를 역순으로 롤백하며, 이때 `undo`에는 신호를 전달하지 않습니다. 실행 도중 일부 상태를 변경한 뒤 throw하는 커맨드는 직접 복구해야 합니다. 매니저의 `undo()`와 `redo()`에는 신호 옵션이 없습니다.
+
+`undoStack`과 `redoStack`은 각각 구조 버전이 바뀔 때만 다시 만드는 동결 배열입니다. `isBusy`처럼 스택과 무관한 값이 바뀌면 기존 배열 참조를 재사용합니다.
+
 ## ToolsetManager
 
 ```ts
 class ToolsetManager<TToolId extends string, TContext = unknown>
   implements DisposableStore<ToolsetSnapshot<TToolId>> {
-  constructor(config: ToolsetConfig<TToolId, TContext>);
+  constructor(config: ToolsetConfig<TToolId, TContext>, options?: ToolsetManagerOptions);
   getTool(toolId: TToolId): ToolDefinition<TToolId, TContext> | undefined;
   canTransitionTo(toolId: TToolId): boolean;
   activate(toolId: TToolId): boolean;
@@ -215,7 +235,11 @@ interface ToolDefinition<TToolId extends string, TContext = unknown> {
   onResume?: (ctx: TContext, info: ToolResumeInfo<TToolId>) => void;
 }
 
-interface ToolsetConfig<TToolId extends string, TContext = unknown> {
+interface ToolsetManagerOptions {
+  onError?: (error: unknown) => void;
+}
+
+interface ToolsetConfig<TToolId extends string, TContext = unknown> extends ToolsetManagerOptions {
   initialTool: TToolId;
   tools: readonly ToolDefinition<TToolId, TContext>[];
   transitions?: Partial<Record<TToolId, readonly TToolId[]>>;
@@ -242,7 +266,7 @@ interface ToolResumeInfo<TToolId extends string> { resumedFrom: TToolId; }
 
 ## EditorCore
 
-세 매니저를 묶는 선택적 퍼사드입니다(v0.2.0). `queue`, `history`, `toolset`은 준비된 인스턴스(그대로 사용) 또는 새로 만들 옵션/설정을 받습니다. `toolset`은 필수입니다.
+`EditorCore`는 큐와 히스토리를 묶고 필요에 따라 도구 모음을 추가합니다. 각 매니저는 기존 인스턴스나 새 인스턴스를 만들 설정을 받습니다. `createEditorCore()`로 기본 큐와 히스토리를 생성합니다. `toolset`을 제공하면 반환 타입에 매니저가 포함되고, 생략하면 `editor.toolset`은 `undefined`입니다. 선택적 `toolset`이 있는 설정은 두 가능성을 모두 반환 타입에 반영합니다.
 
 ```ts
 type QueuedHistoryOptions = Omit<QueuedCommand<unknown>, "execute">;
@@ -250,14 +274,29 @@ type QueuedHistoryOptions = Omit<QueuedCommand<unknown>, "execute">;
 interface EditorCoreConfig<TToolId extends string, TContext = unknown> {
   queue?: PriorityCommandQueue | PriorityCommandQueueOptions;
   history?: HistoryManager | HistoryManagerOptions;
-  toolset: ToolsetManager<TToolId, TContext> | ToolsetConfig<TToolId, TContext>;
+  toolset?: ToolsetManager<TToolId, TContext> | ToolsetConfig<TToolId, TContext>;
+  onError?: (error: unknown) => void;
 }
 
-class EditorCore<TToolId extends string, TContext = unknown> implements DisposableResource {
+type ConfigWithToolset<TToolId extends string, TContext> = EditorCoreConfig<TToolId, TContext> &
+  Required<Pick<EditorCoreConfig<TToolId, TContext>, "toolset">>;
+type HeadlessConfig = EditorCoreConfig<never> & { toolset?: undefined };
+
+class EditorCore<
+  TToolId extends string = never,
+  TContext = unknown,
+  TConfig extends EditorCoreConfig<TToolId, TContext> =
+    [TToolId] extends [never] ? HeadlessConfig : ConfigWithToolset<TToolId, TContext>,
+> implements DisposableResource {
   readonly queue: PriorityCommandQueue;
   readonly history: HistoryManager;
-  readonly toolset: ToolsetManager<TToolId, TContext>;
-  constructor(config: EditorCoreConfig<TToolId, TContext>);
+  readonly toolset: TConfig extends { toolset: object }
+    ? ToolsetManager<TToolId, TContext>
+    : TConfig extends HeadlessConfig
+      ? undefined
+      : "toolset" extends keyof TConfig ? ToolsetManager<TToolId, TContext> | undefined : undefined;
+  constructor(...args: [config?: EditorCoreConfig<TToolId, TContext> & TConfig] &
+    (TConfig extends { toolset: object } ? [config: TConfig] : unknown));
   executeQueued(command: HistoryCommand, options?: QueuedHistoryOptions): CommandHandle<void>;
   transactionQueued<T>(
     label: string,
@@ -269,13 +308,18 @@ class EditorCore<TToolId extends string, TContext = unknown> implements Disposab
 }
 
 function createEditorCore<TToolId extends string, TContext = unknown>(
+  config: ConfigWithToolset<TToolId, TContext>,
+): EditorCore<TToolId, TContext, ConfigWithToolset<TToolId, TContext>>;
+function createEditorCore(config?: HeadlessConfig): EditorCore<never, unknown, HeadlessConfig>;
+function createEditorCore<TToolId extends string, TContext = unknown>(
   config: EditorCoreConfig<TToolId, TContext>,
-): EditorCore<TToolId, TContext>;
+): EditorCore<TToolId, TContext, EditorCoreConfig<TToolId, TContext>>;
 ```
 
-- `executeQueued(command, options?)`는 `history.execute(command)`를 호출하는 작업을 큐에 넣습니다. 큐 `label` 기본값은 `command.label`이며 `options`(`id`, `label`, `priority`, `coalesceKey`, `signal`)로 덮어씁니다. 히스토리 작업이 끝나면 핸들이 settle 되고, `signal`이 이미 abort 상태면 작업이 throw 합니다.
-- `transactionQueued(label, fn, options?)`는 `history.transaction(label, fn)`에 대해 같은 일을 합니다.
-- `dispose()`는 `toolset`, `queue`, `history` 순으로 해제하며 멱등입니다. 실패가 하나면 그대로, 여럿이면 `AggregateError("Failed to dispose editor core.")`로 던집니다.
+- `executeQueued(command, options?)`는 `history.execute(command, { signal })`을 호출하는 큐 작업을 등록합니다. 큐의 `label` 기본값은 `command.label`입니다. `options`에는 `id`, `label`, `priority`, `coalesceKey`, `signal`을 지정할 수 있습니다.
+- `transactionQueued(label, fn, options?)`는 큐의 신호를 `history.transaction(label, fn, { signal })`에 전달합니다. 두 헬퍼 모두 취소 시 핸들이 즉시 reject됩니다. 롤백까지 기다리려면 `editor.queue.drain({ includeCancelled: true })`를 사용하세요.
+- `onError`는 퍼사드가 새로 생성하는 매니저에 기본값으로 적용됩니다. 매니저 자체의 `onError`가 우선하며, 전달한 기존 인스턴스는 기존 핸들러를 사용합니다.
+- `dispose()`는 도구 모음이 있으면 먼저 해제한 뒤 큐와 히스토리를 해제합니다. 반복 호출해도 안전합니다. 실패가 하나면 해당 에러를, 여러 개면 `AggregateError("Failed to dispose editor core.")`를 던집니다.
 
 ## 단축키
 
@@ -296,11 +340,21 @@ interface ShortcutBinding {
   onPress?: (event: KeyboardEvent) => void;                // press shortcuts (hold falsy)
   onHoldStart?: (event: KeyboardEvent) => boolean | void;  // return false to decline the hold
   onHoldEnd?: () => void;                                  // keyup, blur, focusout or unbind
+  captureHold?: (event: KeyboardEvent) => (() => void) | undefined;
+}
+
+interface BindShortcutsOptions {
+  onError?: (error: unknown) => void;
+  onRelease?: () => void;
 }
 
 function parseShortcut(value: string): ParsedShortcut;
 function matchesShortcut(event: KeyboardEvent, shortcut: ParsedShortcut): boolean;
-function bindShortcuts(target: EventTarget, bindings: readonly ShortcutBinding[]): Unsubscribe;
+function bindShortcuts(
+  target: EventTarget,
+  bindings: readonly ShortcutBinding[],
+  options?: BindShortcutsOptions,
+): Unsubscribe;
 function isEditableTarget(target: EventTarget | null | undefined): boolean;
 function isSpaceControlTarget(target: EventTarget | null | undefined): boolean;
 function getOwnerWindow(target: EventTarget): EventTarget | undefined;
@@ -308,9 +362,21 @@ function getOwnerWindow(target: EventTarget): EventTarget | undefined;
 
 ## 이벤트와 퇴출
 
-`onEvent(listener)`는 `PriorityCommandQueue`(리스너는 `CommandExecutionEvent` 수신), `HistoryManager`(`HistoryEvent`), `ToolsetManager`(`ToolsetEvent`)에서 사용할 수 있습니다. `Unsubscribe`를 반환하며 `dispose()` 이후에는 아무 일도 하지 않는 함수를 반환합니다. 이벤트는 동결(frozen)됩니다. 리스너가 throw 해도 다른 리스너에 영향이 없으며 에러는 비동기로 보고됩니다. `dispose()` 시 리스너가 모두 제거되고, 히스토리와 도구 모음은 그 전에 마지막 `dispose` 이벤트를 발생시킵니다.
+`onEvent(listener)`는 큐(`CommandExecutionEvent`), 히스토리(`HistoryEvent`), 도구 모음(`ToolsetEvent`)에서 동결된 이벤트를 전달합니다. 등록 시 `Unsubscribe`를 반환하며, 해제 후 등록하면 아무 일도 하지 않는 함수를 반환합니다. 히스토리와 도구 모음은 리스너를 제거하기 전에 마지막 `dispose` 이벤트를 발행합니다.
+
+루트 진입점은 매니저가 내부에서 사용하는 `EventEmitter<TEvent>`도 내보냅니다. `emit`은 이벤트를 얕게 동결해 현재 리스너에게 동기적으로 전달합니다. 발행 도중 해제된 리스너는 건너뛰며, 리스너 에러는 `onError`로 전달한 뒤 나머지 리스너에 계속 알립니다.
+
+`StoreEmitter`와 각 매니저는 `onError?: (error: unknown) => void`를 받습니다. `ToolsetManager`는 두 번째 인수의 `onError`를 설정 객체의 값보다 우선 적용합니다. 핸들러가 없으면 내부 `reportAsyncError`가 전역 `reportError`를 호출하거나 microtask에서 에러를 던집니다. 사용자 핸들러가 던진 에러도 같은 방식으로 보고됩니다.
 
 ```ts
+class EventEmitter<TEvent> {
+  constructor(onError?: (error: unknown) => void);
+  get hasListeners(): boolean;
+  on(listener: (event: TEvent) => void): Unsubscribe;
+  emit(event: TEvent): void;
+  clear(): void;
+}
+
 type CommandEventListener = (event: CommandExecutionEvent) => void;
 
 type HistoryEvictReason = "depth" | "branch" | "clear" | "dispose";
@@ -341,7 +407,7 @@ class RollbackFailureError extends AggregateError {
 }
 ```
 
-자원 정리: 항목이 히스토리를 떠날 때마다 `HistoryCommand.dispose?(): void`와 `HistoryManagerOptions.onEvict(command, reason)`가 실행됩니다. 사유는 `"depth"`(`maxDepth` 초과), `"branch"`(새 커맨드로 redo 스택 폐기), `"clear"`(`clear()`), `"dispose"`(`dispose()`, 진행 중이던 커맨드 포함)입니다. 병합된 항목은 원본 커맨드 둘 다 dispose 합니다. 두 훅에서 던진 에러는 비동기로 보고되며 히스토리를 깨뜨리지 않고, 이후 `"evict"` 이벤트가 발생합니다.
+자원 정리: 항목이 히스토리를 떠날 때마다 `HistoryCommand.dispose?(): void`와 `HistoryManagerOptions.onEvict(command, reason)`가 실행됩니다. 사유는 `"depth"`(`maxDepth` 초과), `"branch"`(새 커맨드로 redo 스택 폐기), `"clear"`(`clear()`), `"dispose"`(`dispose()`, 진행 중이던 커맨드 포함)입니다. 기본 병합에서는 원본 커맨드 둘 다 dispose 합니다. 두 훅에서 던진 에러는 설정된 에러 핸들러에 전달되며 히스토리는 계속 동작합니다. 기록된 항목이 제거되면 이후 `"evict"` 이벤트가 발생합니다.
 
 `RollbackFailureError`(export)는 롤백/복구 실패 시 reject 되는 에러로, 문서가 히스토리 커서와 더 이상 일치하지 않을 수 있음을 감지할 때 씁니다: `error instanceof RollbackFailureError` 또는 `error.code === "ROLLBACK_FAILURE"`.
 
@@ -367,20 +433,21 @@ const DISPOSE_SYMBOL: typeof Symbol.dispose; // 없으면 Symbol.for("Symbol.dis
 interface StoreEmitterOptions {
   batchNotifications?: boolean;  // default true
   lazy?: boolean;                // default false
+  onError?: (error: unknown) => void;
 }
 
 class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
   constructor(readSnapshot: () => TSnapshot, options?: boolean | StoreEmitterOptions);
   getSnapshot(): TSnapshot;
   subscribe(listener: StoreListener): Unsubscribe;
-  invalidate(): void;  // dirty 표시(lazy) 또는 스냅샷 재계산(eager) 후 알림
+  invalidate(eagerWithListeners?: boolean): void;
   flush(): void;       // 대기 중인 알림을 즉시 전달
   dispose(): void;
   [Symbol.dispose](): void;
 }
 ```
 
-`StoreEmitter`는 `options: boolean | StoreEmitterOptions`를 받습니다(기본값 `true`, 즉 `batchNotifications`). `lazy: true`이면 `invalidate()`는 스냅샷을 dirty로 표시만 하고, `getSnapshot()` 호출 또는 활성 리스너로의 알림 flush 시점에 다시 계산합니다. `PriorityCommandQueue`와 `HistoryManager`는 lazy emitter를 사용합니다.
+`StoreEmitter`는 `options: boolean | StoreEmitterOptions`를 받습니다. 기본값 `true`는 알림을 microtask 단위로 묶습니다. 세 매니저 모두 `lazy: true`를 사용합니다. lazy 모드에서는 스냅샷을 읽거나 활성 리스너에 알림을 전달할 때 다시 계산합니다. `invalidate(true)`를 호출하면 리스너가 있을 때 즉시 계산하되 알림 배치 설정은 그대로 따릅니다.
 
 ## BinaryHeap
 
@@ -459,7 +526,7 @@ function useToolset<TToolId extends string, TContext = unknown, TSelected = Tool
 
 모든 어댑터는 선택적 `selector`와 `isEqual`(기본값 `Object.is`)을 받습니다. 선택된 값은 `isEqual`이 변경으로 판단할 때만 다시 발행됩니다. `SnapshotSelector`, `EqualityFn` 타입은 각 어댑터 진입점에서 export 됩니다.
 
-React: selector 참조가 바뀌면 캐시된 결과가 무효화되어 다음 읽기에서 다시 실행되므로, selector는 안정적으로 유지하세요(모듈 수준 함수 또는 `useCallback`). 매번 새 객체를 반환한다면 얕은 비교 같은 `isEqual`을 넘기세요.
+React 어댑터는 스토어, `selector`, `isEqual`의 참조를 기준으로 읽기 캐시를 관리하고, 커밋된 선택 값은 effect에서 기록합니다. 참조가 바뀌면 다음 읽기에서 다시 계산합니다. 반복 계산을 줄이려면 모듈 수준 함수나 `useCallback`으로 참조를 유지하세요.
 
 ## Vue
 

@@ -107,7 +107,7 @@ const shallowEqual = (a: { pending: number; running: number }, b: { pending: num
 export function Toolbar() {
   const canUndo = useHistory(history, selectCanUndo); // re-renders only when canUndo changes
 
-  // Inline selectors must be memoized; a new reference invalidates the cache.
+  // A stable selector reference avoids recomputing on every render.
   const select = useCallback(
     (s: CommandQueueSnapshot) => ({ pending: s.pendingCount, running: s.runningCount }),
     [],
@@ -118,7 +118,9 @@ export function Toolbar() {
 }
 ```
 
-**selector 안정성.** React 어댑터는 선택된 값을 `(store, snapshot, selector)` 기준으로 캐시합니다. selector 참조가 바뀌면 다음 읽기에서 다시 실행되므로, selector는 모듈 수준에 정의하거나 `useCallback`으로 감싸세요. selector가 매번 새 객체나 배열을 반환한다면 위처럼 `isEqual`을 넘겨야 합니다. 없으면 `Object.is`가 매번 새 값으로 판단해 스토어가 바뀔 때마다 컴포넌트가 다시 렌더링됩니다.
+React 어댑터는 `useSyncExternalStore`에 전달하는 getter에서 스냅샷과 선택 값을 캐시합니다. 스토어, `selector`, `isEqual` 참조가 바뀌면 새 getter에서 선택 값을 다시 계산합니다. 마지막으로 커밋된 선택 값은 effect에서만 공유 ref에 기록하므로 concurrent 렌더링 중에 미확정 선택 값이 공유 상태에 반영되지 않습니다.
+
+반복 계산을 줄이려면 모듈 수준 함수 또는 `useCallback`으로 참조를 유지하세요. selector가 매번 새 객체나 배열을 만들면 위 예제처럼 `isEqual`을 전달해 내용이 동일할 때 기존 선택 값을 재사용할 수 있습니다. `ToolsetManager.getSnapshot()`도 읽는 동안 감지한 임시 도구 해제를 microtask로 넘겨 렌더 도중 전환 훅이 실행되는 일을 피합니다.
 
 ### Vue 3
 

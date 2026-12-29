@@ -107,7 +107,7 @@ const shallowEqual = (a: { pending: number; running: number }, b: { pending: num
 export function Toolbar() {
   const canUndo = useHistory(history, selectCanUndo); // re-renders only when canUndo changes
 
-  // Inline selectors must be memoized; a new reference invalidates the cache.
+  // A stable selector reference avoids recomputing on every render.
   const select = useCallback(
     (s: CommandQueueSnapshot) => ({ pending: s.pendingCount, running: s.runningCount }),
     [],
@@ -118,7 +118,9 @@ export function Toolbar() {
 }
 ```
 
-**Selector stability.** The React adapter caches the selected value per `(store, snapshot, selector)`. A new selector reference makes the next read re-run it, so define selectors at module level or wrap them in `useCallback`. If a selector returns a fresh object or array, pass an `isEqual` (as above): without one, `Object.is` sees a new value every time and the component re-renders on every store change.
+The React adapter caches snapshots and selections inside the getter passed to `useSyncExternalStore`. Changing the store, `selector`, or `isEqual` reference creates a new getter that recomputes the selection. The adapter writes the last committed selection to a shared ref only in an effect, so speculative reads during concurrent rendering stay local to the getter.
+
+Use module-level functions or `useCallback` to keep references stable and reduce recomputation. If a selector creates a fresh object or array, pass an `isEqual` as in the example to reuse the previous selection when its contents are equal. Likewise, `ToolsetManager.getSnapshot()` defers pending temporary-tool releases detected during reads to a microtask, keeping transition hooks outside render.
 
 ### Vue 3
 

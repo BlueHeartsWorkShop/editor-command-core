@@ -22,22 +22,20 @@ A zero-dependency TypeScript core for building editors: a priority async command
 
 All three expose `subscribe()` and `getSnapshot()`, so they work as external stores in any UI layer. Store notifications are batched in a microtask by default.
 
-## What's new in v0.2.0
+## What's new in v0.3.0
 
-- **`EditorCore` / `createEditorCore`**: one optional facade over the queue, history and toolset, with `executeQueued`, `transactionQueued` and a single `dispose()`.
-- **`IndexedBinaryHeap` + ring buffer**: the queue keeps pending commands in a keyed heap (O(1) lookup, O(log n) update/removal) and its event log in an O(1) ring buffer.
-- **Lazy `StoreEmitter`** (`{ lazy: true }`): both queue and history rebuild snapshots only when read or delivered to a listener.
-- **Standalone shortcuts**: `bindShortcuts`, `parseShortcut`, `matchesShortcut` and target helpers work without a toolset.
-- **Typed `onEvent` hooks** on `PriorityCommandQueue`, `HistoryManager` and `ToolsetManager`.
-- **Resource lifecycle**: `HistoryCommand.dispose`, `HistoryManagerOptions.onEvict` and an exported `RollbackFailureError`.
-- **React / Vue / Svelte adapters** accept `selector` and a custom `isEqual`. In React, keep the selector reference stable.
+- **Headless `EditorCore`** composes queue and history without requiring tool definitions.
+- **Cancellation propagation** passes the queue's `AbortSignal` into history through `executeQueued` and `transactionQueued`. Cancellation before commit rolls back successfully executed commands. Use `drain({ includeCancelled: true })` to wait for cancelled work to settle.
+- **Events and error handling** include the root export `EventEmitter<TEvent>` and an optional `onError` on `StoreEmitter`, each manager, and `EditorCore`.
+- **Snapshots** are lazy across all three managers. Each history stack and the queue's recent-events array are rebuilt only when their contents change. Toolset snapshot reads defer pending releases to a microtask, and the React adapter tracks `selector` and `isEqual` without mutating shared refs during render.
+- **Internal modules** are grouped by responsibility under `src/`. The package exposes `.`, `./react`, `./vue`, and `./svelte` and declares `sideEffects: false`.
 
 ```ts
 import { createEditorCore } from "editor-command-core";
 
 const editor = createEditorCore({
   history: { maxDepth: 100, onEvict: (command, reason) => console.debug(command.label, reason) },
-  toolset: { initialTool: "select", context: {}, tools: [{ id: "select" }, { id: "pan" }] },
+  onError: (error) => console.error(error),
 });
 
 editor.queue.onEvent((event) => console.debug(event.status, event.id));
@@ -201,14 +199,14 @@ Disposing a queue cancels pending and running commands. `using` requires TypeScr
 
 ### `PriorityCommandQueue`
 
-Options: `concurrency` (1), `maxEventLog` (50), `autoStart` (true), `batchNotifications` (true).
+Options: `concurrency` (1), `maxEventLog` (50), `autoStart` (true), `batchNotifications` (true), `onError`.
 
 | Member | Description |
 | --- | --- |
 | `enqueue(command)` | Returns `{ id, promise, cancel }`. A command has `execute(signal)` and optional `id`, `label`, `priority`, `coalesceKey`, `signal`. |
 | `pause()` / `resume()` | Stop or restart picking up pending commands. |
 | `clear(reason?)` | Cancels pending commands. |
-| `drain()` | Resolves when nothing is pending or running. |
+| `drain(options?)` | Waits for pending commands and uncancelled running commands. Set `includeCancelled: true` to wait for cancelled tasks to settle as well. |
 | `getSnapshot()` | Counts, `isPaused`, `isIdle`, `recentEvents`. |
 | `dispose()` | Cancels everything and releases listeners. |
 
@@ -216,13 +214,13 @@ Priorities (lower runs first): `CRITICAL` 0, `HIGH` 10, `NORMAL` 20, `LOW` 30, `
 
 ### `HistoryManager`
 
-Options: `maxDepth` (Infinity), `mergeWindowMs` (500), `onEvict`.
+Options: `maxDepth` (Infinity), `mergeWindowMs` (500), `onEvict`, `onError`.
 
 | Member | Description |
 | --- | --- |
-| `execute(command)` | Runs and records `{ label, execute, undo, redo?, mergeKey?, mergeWith?, dispose? }`. |
+| `execute(command, options?)` | Runs and records `{ label, execute, undo, redo?, mergeKey?, mergeWith?, dispose? }`. Pass `options.signal` to enable cancellation. |
 | `undo()` / `redo()` | Returns a promise; operations are serialized. |
-| `transaction(label, fn)` | Records `tx.execute` calls as one entry; supports nested `tx.transaction`. |
+| `transaction(label, fn, options?)` | Records `tx.execute` calls as one entry; supports nested `tx.transaction` and `options.signal`. |
 | `markSaved()` | Marks the current state as saved (`isDirty` becomes false). |
 | `clear()` | Empties both stacks. |
 | `getSnapshot()` | `canUndo`, `canRedo`, `isDirty`, `isInTransaction`, `undoStack`, `redoStack`, and more. |
@@ -232,7 +230,7 @@ Inside a transaction callback use `tx`, not `history`: a `history` call is queue
 
 ### `ToolsetManager`
 
-Config: `initialTool`, `tools`, `context`, optional `transitions`.
+Config: `initialTool`, `tools`, `context`, optional `transitions` and `onError`.
 
 | Member | Description |
 | --- | --- |
@@ -248,7 +246,7 @@ Tool hooks: `canActivate`, `onEnter`, `onExit`, `onSuspend`, `onResume`.
 
 ### `EditorCore`
 
-`createEditorCore({ queue?, history?, toolset })` returns an `EditorCore` with `queue`, `history`, `toolset`, `executeQueued(command, options?)`, `transactionQueued(label, fn, options?)` and `dispose()`. `onEvent(listener)` exists on all three managers. Standalone shortcut helpers: `bindShortcuts`, `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget`, `getOwnerWindow`.
+`createEditorCore({ queue?, history?, toolset?, onError? })` returns an `EditorCore` with `queue`, `history`, optional `toolset`, `executeQueued(command, options?)`, `transactionQueued(label, fn, options?)` and `dispose()`. `onEvent(listener)` exists on all three managers. Standalone shortcut helpers: `bindShortcuts`, `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget`, `getOwnerWindow`.
 
 ### Adapters
 

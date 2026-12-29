@@ -9,6 +9,8 @@
 | `editor-command-core/vue` | Vue 3 composables |
 | `editor-command-core/svelte` | Svelte store factories |
 
+All four entry points support ESM and CommonJS. The package declares `sideEffects: false`.
+
 ## PriorityCommandQueue
 
 ```ts
@@ -18,7 +20,7 @@ class PriorityCommandQueue implements DisposableStore<CommandQueueSnapshot> {
   pause(): void;
   resume(): void;
   clear(reason?: unknown): void;
-  drain(): Promise<void>;
+  drain(options?: { includeCancelled?: boolean }): Promise<void>;
   onEvent(listener: CommandEventListener): Unsubscribe;
   subscribe(listener: StoreListener): Unsubscribe;
   getSnapshot(): CommandQueueSnapshot;
@@ -33,10 +35,11 @@ class PriorityCommandQueue implements DisposableStore<CommandQueueSnapshot> {
 | `maxEventLog` | `number` | `50` | Nonnegative integer; `0` disables the log. |
 | `autoStart` | `boolean` | `true` | `false` creates a paused queue. |
 | `batchNotifications` | `boolean` | `true` | Notify in a microtask. |
+| `onError` | `(error: unknown) => void` | — | Handles listener and internal cleanup errors. |
 
 `enqueue` throws if the queue is disposed, or `RangeError` if `priority` is not finite.
 
-**Respect the abort signal.** `execute(signal)` should stop when `signal` aborts. Cancelling rejects the handle at once and `drain()` stops waiting for that command, but a command that ignores the signal keeps running and holds its concurrency slot until it settles. `dispose()` releases every `drain()` waiter and publishes a final idle snapshot.
+Cancellation rejects the handle immediately and aborts the signal passed to `execute(signal)`. A running command holds its concurrency slot until `execute` settles. By default, `drain()` waits for pending commands and uncancelled running commands. `drain({ includeCancelled: true })` also waits for cancelled tasks to settle, including after queue disposal.
 
 ```ts
 interface QueuedCommand<TResult = unknown> {
@@ -76,6 +79,8 @@ interface CommandQueueSnapshot {
 }
 ```
 
+`recentEvents` is a frozen array cached by the event log’s structural version.
+
 ### CommandPriority and errors
 
 ```ts
@@ -93,10 +98,14 @@ type CommandPriority = number;
 ```ts
 class HistoryManager implements DisposableStore<HistorySnapshot> {
   constructor(options?: HistoryManagerOptions);
-  execute(command: HistoryCommand): Promise<void>;
+  execute(command: HistoryCommand, options?: HistoryExecutionOptions): Promise<void>;
   undo(): Promise<void>;
   redo(): Promise<void>;
-  transaction<T>(label: string, fn: (tx: TransactionContext) => T | Promise<T>): Promise<T>;
+  transaction<T>(
+    label: string,
+    fn: (tx: TransactionContext) => T | Promise<T>,
+    options?: HistoryExecutionOptions,
+  ): Promise<T>;
   markSaved(): void;
   clear(): Promise<void>;
   onEvent(listener: HistoryEventListener): Unsubscribe;
@@ -112,6 +121,7 @@ class HistoryManager implements DisposableStore<HistorySnapshot> {
 | `maxDepth` | `number` | `Infinity` | Nonnegative integer or `Infinity`. |
 | `mergeWindowMs` | `number` | `500` | Finite and nonnegative. |
 | `onEvict` | `(command, reason) => void` | — | Called when a command is evicted (`"depth"`, `"branch"`, `"clear"`, `"dispose"`). See [Events and eviction](#events-and-eviction). |
+| `onError` | `(error: unknown) => void` | — | Handles listener and eviction hook errors. |
 
 `clear()` empties both stacks without undoing anything. A dirty document stays dirty. After `dispose()`, `clear()` rejects like the other mutators.
 
@@ -125,14 +135,15 @@ interface HistoryCommand {
   label: string;
   mergeKey?: string;
   timestamp?: number;          // default Date.now()
-  execute(): void | Promise<void>;
-  undo(): void | Promise<void>;
-  redo?(): void | Promise<void>;
+  execute(signal?: AbortSignal): void | Promise<void>;
+  undo(signal?: AbortSignal): void | Promise<void>;
+  redo?(signal?: AbortSignal): void | Promise<void>;
   mergeWith?(next: HistoryCommand): HistoryCommand;
   dispose?(): void;            // called when the entry is evicted
 }
 
 interface TransactionContext {
+  readonly signal?: AbortSignal;
   execute(command: HistoryCommand): Promise<void>;
   transaction<T>(label: string, fn: (tx: TransactionContext) => T | Promise<T>): Promise<T>;
 }
@@ -159,19 +170,28 @@ interface HistorySnapshot {
   redoStack: readonly HistoryEntryMeta[];
 }
 
+interface HistoryExecutionOptions {
+  signal?: AbortSignal;
+}
+
 interface HistoryManagerOptions {
+  onError?: (error: unknown) => void;
   maxDepth?: number;
   mergeWindowMs?: number;
   onEvict?: (command: HistoryCommand, reason: HistoryEvictReason) => void;
 }
 ```
 
+`execute(command, { signal })` and `transaction(label, fn, { signal })` check for cancellation before starting and before committing. The signal reaches command `execute` hooks, `tx.signal`, and nested transactions. Cancellation before commit rolls back successfully executed commands in reverse order, with no signal passed to rollback `undo` hooks. A command that throws after applying partial changes is responsible for reverting them. The manager's `undo()` and `redo()` take no signal options.
+
+`undoStack` and `redoStack` are frozen arrays cached by each stack’s structural version. Changes to fields such as `isBusy` reuse the existing array references.
+
 ## ToolsetManager
 
 ```ts
 class ToolsetManager<TToolId extends string, TContext = unknown>
   implements DisposableStore<ToolsetSnapshot<TToolId>> {
-  constructor(config: ToolsetConfig<TToolId, TContext>);
+  constructor(config: ToolsetConfig<TToolId, TContext>, options?: ToolsetManagerOptions);
   getTool(toolId: TToolId): ToolDefinition<TToolId, TContext> | undefined;
   canTransitionTo(toolId: TToolId): boolean;
   activate(toolId: TToolId): boolean;
@@ -215,7 +235,11 @@ interface ToolDefinition<TToolId extends string, TContext = unknown> {
   onResume?: (ctx: TContext, info: ToolResumeInfo<TToolId>) => void;
 }
 
-interface ToolsetConfig<TToolId extends string, TContext = unknown> {
+interface ToolsetManagerOptions {
+  onError?: (error: unknown) => void;
+}
+
+interface ToolsetConfig<TToolId extends string, TContext = unknown> extends ToolsetManagerOptions {
   initialTool: TToolId;
   tools: readonly ToolDefinition<TToolId, TContext>[];
   transitions?: Partial<Record<TToolId, readonly TToolId[]>>;
@@ -243,7 +267,7 @@ interface ToolResumeInfo<TToolId extends string> { resumedFrom: TToolId; }
 
 ## EditorCore
 
-Optional facade (v0.2.0) that composes the three managers. Each of `queue`, `history` and `toolset` accepts either a ready instance (used as is) or the options/config for a new one. `toolset` is required.
+`EditorCore` composes queue and history with an optional toolset. Pass existing instances or configuration for new ones. Call `createEditorCore()` for a default queue and history. Passing a `toolset` gives the return type a toolset manager, while omitting it makes `editor.toolset` `undefined`. A config typed with an optional `toolset` reflects both possibilities in the return type.
 
 ```ts
 type QueuedHistoryOptions = Omit<QueuedCommand<unknown>, "execute">;
@@ -251,14 +275,29 @@ type QueuedHistoryOptions = Omit<QueuedCommand<unknown>, "execute">;
 interface EditorCoreConfig<TToolId extends string, TContext = unknown> {
   queue?: PriorityCommandQueue | PriorityCommandQueueOptions;
   history?: HistoryManager | HistoryManagerOptions;
-  toolset: ToolsetManager<TToolId, TContext> | ToolsetConfig<TToolId, TContext>;
+  toolset?: ToolsetManager<TToolId, TContext> | ToolsetConfig<TToolId, TContext>;
+  onError?: (error: unknown) => void;
 }
 
-class EditorCore<TToolId extends string, TContext = unknown> implements DisposableResource {
+type ConfigWithToolset<TToolId extends string, TContext> = EditorCoreConfig<TToolId, TContext> &
+  Required<Pick<EditorCoreConfig<TToolId, TContext>, "toolset">>;
+type HeadlessConfig = EditorCoreConfig<never> & { toolset?: undefined };
+
+class EditorCore<
+  TToolId extends string = never,
+  TContext = unknown,
+  TConfig extends EditorCoreConfig<TToolId, TContext> =
+    [TToolId] extends [never] ? HeadlessConfig : ConfigWithToolset<TToolId, TContext>,
+> implements DisposableResource {
   readonly queue: PriorityCommandQueue;
   readonly history: HistoryManager;
-  readonly toolset: ToolsetManager<TToolId, TContext>;
-  constructor(config: EditorCoreConfig<TToolId, TContext>);
+  readonly toolset: TConfig extends { toolset: object }
+    ? ToolsetManager<TToolId, TContext>
+    : TConfig extends HeadlessConfig
+      ? undefined
+      : "toolset" extends keyof TConfig ? ToolsetManager<TToolId, TContext> | undefined : undefined;
+  constructor(...args: [config?: EditorCoreConfig<TToolId, TContext> & TConfig] &
+    (TConfig extends { toolset: object } ? [config: TConfig] : unknown));
   executeQueued(command: HistoryCommand, options?: QueuedHistoryOptions): CommandHandle<void>;
   transactionQueued<T>(
     label: string,
@@ -270,13 +309,18 @@ class EditorCore<TToolId extends string, TContext = unknown> implements Disposab
 }
 
 function createEditorCore<TToolId extends string, TContext = unknown>(
+  config: ConfigWithToolset<TToolId, TContext>,
+): EditorCore<TToolId, TContext, ConfigWithToolset<TToolId, TContext>>;
+function createEditorCore(config?: HeadlessConfig): EditorCore<never, unknown, HeadlessConfig>;
+function createEditorCore<TToolId extends string, TContext = unknown>(
   config: EditorCoreConfig<TToolId, TContext>,
-): EditorCore<TToolId, TContext>;
+): EditorCore<TToolId, TContext, EditorCoreConfig<TToolId, TContext>>;
 ```
 
-- `executeQueued(command, options?)` enqueues a task that calls `history.execute(command)`. The queue `label` defaults to `command.label`; `options` (`id`, `label`, `priority`, `coalesceKey`, `signal`) override it. The handle resolves when the history operation settles, and the task throws if its `signal` is already aborted.
-- `transactionQueued(label, fn, options?)` does the same for `history.transaction(label, fn)`.
-- `dispose()` disposes `toolset`, `queue` and `history` in that order and is idempotent. One failure is rethrown as is; several are thrown as `AggregateError("Failed to dispose editor core.")`.
+- `executeQueued(command, options?)` enqueues a task that calls `history.execute(command, { signal })`. The queue label defaults to `command.label`. Options accept `id`, `label`, `priority`, `coalesceKey`, and `signal`.
+- `transactionQueued(label, fn, options?)` passes the queue's signal to `history.transaction(label, fn, { signal })`. Both helpers reject the handle immediately on cancellation. Use `editor.queue.drain({ includeCancelled: true })` to wait for rollback to finish.
+- `onError` supplies the default handler for managers the facade creates. Each manager's own `onError` takes precedence, and prebuilt instances retain their existing handlers.
+- `dispose()` disposes the toolset if present, then the queue and history. It is idempotent and throws one failure as-is or multiple failures as `AggregateError("Failed to dispose editor core.")`.
 
 ## Shortcuts
 
@@ -297,11 +341,21 @@ interface ShortcutBinding {
   onPress?: (event: KeyboardEvent) => void;                // press shortcuts (hold falsy)
   onHoldStart?: (event: KeyboardEvent) => boolean | void;  // return false to decline the hold
   onHoldEnd?: () => void;                                  // keyup, blur, focusout or unbind
+  captureHold?: (event: KeyboardEvent) => (() => void) | undefined;
+}
+
+interface BindShortcutsOptions {
+  onError?: (error: unknown) => void;
+  onRelease?: () => void;
 }
 
 function parseShortcut(value: string): ParsedShortcut;
 function matchesShortcut(event: KeyboardEvent, shortcut: ParsedShortcut): boolean;
-function bindShortcuts(target: EventTarget, bindings: readonly ShortcutBinding[]): Unsubscribe;
+function bindShortcuts(
+  target: EventTarget,
+  bindings: readonly ShortcutBinding[],
+  options?: BindShortcutsOptions,
+): Unsubscribe;
 function isEditableTarget(target: EventTarget | null | undefined): boolean;
 function isSpaceControlTarget(target: EventTarget | null | undefined): boolean;
 function getOwnerWindow(target: EventTarget): EventTarget | undefined;
@@ -309,9 +363,21 @@ function getOwnerWindow(target: EventTarget): EventTarget | undefined;
 
 ## Events and eviction
 
-`onEvent(listener)` is available on `PriorityCommandQueue` (listener receives `CommandExecutionEvent`), `HistoryManager` (`HistoryEvent`) and `ToolsetManager` (`ToolsetEvent`). It returns an `Unsubscribe`, and returns a no-op after `dispose()`. Events are frozen. A listener that throws does not affect the others; its error is reported asynchronously. Listeners are cleared on `dispose()`; history and toolset emit a final `dispose` event first.
+`onEvent(listener)` delivers frozen events from the queue (`CommandExecutionEvent`), history (`HistoryEvent`), and toolset (`ToolsetEvent`). It returns an `Unsubscribe`, or a no-op after disposal. History and toolset emit a final `dispose` event before clearing their listeners.
+
+The root entry point also exports `EventEmitter<TEvent>`, which the managers use internally. `emit` shallow-freezes the event and delivers it synchronously to current listeners. It skips listeners removed during emission and routes listener errors to `onError` before continuing delivery.
+
+`StoreEmitter` and each manager accept `onError?: (error: unknown) => void`. For `ToolsetManager`, the second argument's handler takes precedence over the config handler. The internal `reportAsyncError` fallback calls global `reportError` when available or throws in a microtask. It also reports errors thrown by a custom handler.
 
 ```ts
+class EventEmitter<TEvent> {
+  constructor(onError?: (error: unknown) => void);
+  get hasListeners(): boolean;
+  on(listener: (event: TEvent) => void): Unsubscribe;
+  emit(event: TEvent): void;
+  clear(): void;
+}
+
 type CommandEventListener = (event: CommandExecutionEvent) => void;
 
 type HistoryEvictReason = "depth" | "branch" | "clear" | "dispose";
@@ -342,7 +408,7 @@ class RollbackFailureError extends AggregateError {
 }
 ```
 
-Resource cleanup: `HistoryCommand.dispose?(): void` and `HistoryManagerOptions.onEvict(command, reason)` run whenever an entry leaves history: `"depth"` (over `maxDepth`), `"branch"` (redo stack dropped by a new command), `"clear"` (`clear()`), or `"dispose"` (`dispose()`, including commands still in flight). A merged entry disposes both source commands. Errors thrown by either hook are reported asynchronously and never break history; an `"evict"` event is emitted afterwards.
+Resource cleanup: `HistoryCommand.dispose?(): void` and `HistoryManagerOptions.onEvict(command, reason)` run whenever an entry leaves history: `"depth"` (over `maxDepth`), `"branch"` (redo stack dropped by a new command), `"clear"` (`clear()`), or `"dispose"` (`dispose()`, including commands still in flight). By default a merged entry disposes both source commands. Errors thrown by either hook are routed to the configured error handler and history continues. An `"evict"` event follows removal of a recorded entry.
 
 `RollbackFailureError` (exported) is what rollback/recovery failures reject with, so you can detect that the document may no longer match the history cursor: `error instanceof RollbackFailureError` or `error.code === "ROLLBACK_FAILURE"`.
 
@@ -368,20 +434,21 @@ const DISPOSE_SYMBOL: typeof Symbol.dispose; // falls back to Symbol.for("Symbol
 interface StoreEmitterOptions {
   batchNotifications?: boolean;  // default true
   lazy?: boolean;                // default false
+  onError?: (error: unknown) => void;
 }
 
 class StoreEmitter<TSnapshot> implements DisposableStore<TSnapshot> {
   constructor(readSnapshot: () => TSnapshot, options?: boolean | StoreEmitterOptions);
   getSnapshot(): TSnapshot;
   subscribe(listener: StoreListener): Unsubscribe;
-  invalidate(): void;  // mark dirty (lazy) or re-read (eager), then notify
+  invalidate(eagerWithListeners?: boolean): void;
   flush(): void;       // deliver a pending notification now
   dispose(): void;
   [Symbol.dispose](): void;
 }
 ```
 
-`StoreEmitter` accepts `options: boolean | StoreEmitterOptions` (default `true`, meaning `batchNotifications`). With `lazy: true`, `invalidate()` only marks the snapshot dirty; it is recomputed on `getSnapshot()` or when a notification is flushed to active listeners. `PriorityCommandQueue` and `HistoryManager` use lazy emitters.
+`StoreEmitter` accepts `options: boolean | StoreEmitterOptions`. The default `true` enables microtask batching. All three managers use `lazy: true`. Lazy snapshots are rebuilt on read or when flushing to active listeners. Calling `invalidate(true)` rebuilds immediately if listeners are present and still follows the configured notification batching.
 
 ## BinaryHeap
 
@@ -460,7 +527,7 @@ function useToolset<TToolId extends string, TContext = unknown, TSelected = Tool
 
 Every adapter accepts an optional `selector` and `isEqual` (default `Object.is`). The selected value is only republished when `isEqual` says it changed. `SnapshotSelector` and `EqualityFn` are exported from each adapter entry point.
 
-React: a new selector reference invalidates the cached result and re-runs on the next read, so keep selectors stable (module-level function or `useCallback`). If the selector returns a new object each time, pass an `isEqual` such as a shallow comparison.
+The React adapter scopes its read cache to the store, `selector`, and `isEqual` references and records the committed selection in an effect. A reference change recomputes the selection on the next read. Use module-level functions or `useCallback` to avoid repeated work.
 
 ## Vue
 

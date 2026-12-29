@@ -5,12 +5,29 @@
 ```text
 IndexedBinaryHeap ──▶ PriorityCommandQueue ─┐
                          HistoryManager ────┼─▶ StoreEmitter ──▶ ExternalStore ──▶ adapters
-                         ToolsetManager ────┘   (lazy: queue, history)
+                         ToolsetManager ────┘   (lazy snapshots)
                               ▲  shortcuts (bindShortcuts)
-                    EditorCore (optional facade over all three)
+                    EditorCore (queue + history + optional toolset)
 ```
 
-The three managers do not depend on each other. They share only the store layer. `EditorCore` is an optional composition layer on top.
+The three managers can be used independently and share store and event primitives. `EditorCore` composes them.
+
+## Module layout (v0.3.0)
+
+In v0.3.0, the internal modules under `src/` are grouped by responsibility.
+
+```text
+src/
+  index.ts
+  core/       store.ts, event-emitter.ts, report-error.ts, editor-core.ts
+  queue/      binary-heap.ts, ring-buffer.ts, command-queue.ts
+  history/    types.ts, merge.ts, eviction.ts, transaction.ts, history-manager.ts
+  toolset/    toolset-manager.ts
+  shortcuts/  shortcuts.ts
+  adapters/   shared.ts, react.ts, vue.ts, svelte.ts
+```
+
+The package exposes four public entry points (`.`, `./react`, `./vue`, `./svelte`) in ESM and CommonJS and declares `sideEffects: false`. The root entry point is `src/index.ts`, and each framework entry point maps to its adapter module.
 
 ## BinaryHeap and FIFO tie-breaking
 
@@ -44,7 +61,7 @@ queued ──▶ running ──▶ completed
 - Coalescing only looks at pending commands. The replacement reuses the old `sequence` and takes `min(old, new)` priority, so repeated updates cannot starve a key.
 - A superseded promise rejects with `CommandCoalescedError`. It does not count towards `cancelledCount`.
 - Cancelling rejects the promise with `CommandCancelledError` and aborts the signal passed to `execute`. A later result or error from that command is ignored.
-- A cancelled running command still occupies its slot until `execute` settles. This keeps the concurrency limit truthful.
+- A cancelled running command still occupies its concurrency slot until `execute` settles. `drain({ includeCancelled: true })` waits for that work as well.
 - Each command ends in exactly one final status.
 
 ## Serialized history
@@ -96,25 +113,25 @@ The queue's `recentEvents` log is a fixed-size ring buffer (`maxEventLog` slots,
 
 ## Lazy StoreEmitter (v0.2.0)
 
-`StoreEmitter` takes `boolean | StoreEmitterOptions` (`batchNotifications`, `lazy`). In lazy mode, `invalidate()` only marks the snapshot dirty and schedules a notification. The snapshot is rebuilt when someone calls `getSnapshot()`, or when the flush reaches at least one listener. With no subscribers and no reads, a burst of queue activity builds no snapshots at all. A flush skips listeners if the rebuilt snapshot is identical to the last one notified. `PriorityCommandQueue` and `HistoryManager` are lazy; `ToolsetManager` is eager.
+`StoreEmitter` takes `boolean | StoreEmitterOptions`. All three managers use `lazy: true`. In lazy mode, `invalidate()` marks the snapshot dirty and schedules notification. A read or a flush to active listeners rebuilds it. On state changes, `ToolsetManager` uses `invalidate(true)` to compute the snapshot and `availableTools` immediately when subscribers are present, while still batching notifications in a microtask.
 
 Referential stability is unchanged: between changes `getSnapshot()` returns the same frozen object.
 
 ## Shortcut engine (v0.2.0)
 
-Key handling helpers live in a standalone module: `parseShortcut`, `matchesShortcut`, `bindShortcuts` and the target helpers. `ToolsetManager.bindShortcuts` reuses `parseShortcut`, `matchesShortcut`, `isEditableTarget`, `isSpaceControlTarget` and `getOwnerWindow` from that module, and implements its own keyboard/focus listener loop to coordinate temporary-tool frames and deferred releases with the manager's `busy` flag. Press bindings fire `onPress` on keydown. Hold bindings fire `onHoldStart` on keydown and `onHoldEnd` once on keyup, blur/focusout or unbind, even if the key is released while `onHoldStart` is still running.
+`ToolsetManager.bindShortcuts` uses the standalone `bindShortcuts` engine. A hold release marks a temporary frame, and the manager pops released frames from the top of the stack when it is no longer busy. Ordinary press bindings call `onPress` on keydown. Ordinary hold bindings call `onHoldStart` on keydown and `onHoldEnd` once on keyup, blur/focusout, or unbind.
 
 ## EditorCore facade (v0.2.0)
 
 ```text
 EditorCore ── queue    (PriorityCommandQueue)
            ├─ history  (HistoryManager)
-           └─ toolset  (ToolsetManager)
-executeQueued / transactionQueued: queue task ──▶ history.execute / history.transaction
+           └─ toolset  (optional ToolsetManager)
+executeQueued / transactionQueued: queue task ──AbortSignal──▶ history.execute / history.transaction
 dispose(): toolset ▶ queue ▶ history
 ```
 
-`EditorCore` adds no state of its own. Its queued helpers let history operations obey queue priority, cancellation and coalescing. Disposal always attempts all three managers and then throws the collected errors.
+`EditorCore` can compose queue and history in headless mode. Both queued helpers pass the queue task signal to history. History checks for cancellation before starting and before committing, and rolls back successfully executed commands if cancellation occurs before commit. Rollback runs without the aborted signal. Disposal attempts every configured manager and then throws any collected errors.
 
 ## Event and lifecycle flow (v0.2.0)
 
@@ -122,20 +139,19 @@ dispose(): toolset ▶ queue ▶ history
 
 1. A state change updates internal state and calls `store.invalidate()`.
 2. `emitEvent` runs inside the same operation, after the state is fresh, so `getSnapshot()` inside an event listener already reflects the change.
-3. The event object is frozen and delivered to a copy of the listener set. A listener removed mid-emission is skipped, and a throwing listener is reported with `reportError` (or rethrown in a microtask) without affecting others.
-4. Snapshot subscribers are notified later in a microtask.
+3. The public `EventEmitter<TEvent>` freezes the event and delivers it synchronously to a copy of the listener set. It skips listeners removed during emission and routes listener errors to `onError` while continuing delivery.
+4. Snapshot subscribers receive batched microtask notifications by default.
 
-History eviction: when an entry leaves the stacks (`"depth"`, `"branch"`, `"clear"`, `"dispose"`), `command.dispose()` runs, then `onEvict`, then the `"evict"` event. A merged entry carries the disposers of both commands. If `dispose()` happens while a command is in flight, that command is discarded the same way (`"dispose"`), no events are emitted after disposal, and `savedCursor` is left alone.
+Stores and managers share error handling. `EditorCore` supplies `onError` as a default for the managers it creates, and each manager can override it. With no handler, or when a custom handler throws, the internal `reportAsyncError` reports via global `reportError` or a microtask throw.
 
-On `dispose()`, each manager emits its final `dispose` event (history and toolset), clears listeners, publishes a last snapshot, then disposes the store, so subscribers see the final idle state.
+History eviction: when an entry leaves the stacks (`"depth"`, `"branch"`, `"clear"`, `"dispose"`), `command.dispose()` runs, then `onEvict`, then the `"evict"` event. By default, a merged entry carries the disposers of both commands. If `dispose()` happens while a command is in flight, that command is discarded the same way (`"dispose"`), no events are emitted after disposal, and `savedCursor` is left alone.
+
+During `dispose()`, history and toolset emit a final `dispose` event. Each manager clears its event listeners and flushes its store before disposing the store.
 
 ## Notifications and snapshots
 
-State changes call `invalidate()`, which schedules a microtask to notify listeners (in eager mode, used by `ToolsetManager`, the new frozen snapshot is built synchronously; in lazy mode, used by `PriorityCommandQueue` and `HistoryManager`, it is rebuilt on `getSnapshot()` or when flushing to active listeners).
+Reads after a change return the current snapshot, and reads between changes return the same shallow-frozen object. The history's `undoStack` and `redoStack` and the queue's `recentEvents` each use a structural version to rebuild their frozen array only when the corresponding stack or log changes. Changes to unrelated fields such as `isBusy` or `isPaused` preserve those array references.
 
-- `getSnapshot()` is current immediately after a change.
-- Several changes in one tick produce one notification.
-- Between changes, `getSnapshot()` returns the same object. `useSyncExternalStore` requires this referential stability to avoid render loops.
-- A listener that throws does not stop the others; its error is rethrown in a separate microtask.
+When the top temporary tool is waiting to be released, `ToolsetManager.getSnapshot()` schedules a single microtask to flush the release. The read returns the current snapshot, and the microtask pops the temporary tool, runs its transition hooks, and updates the snapshot outside the concurrent render.
 
-Snapshots are frozen shallowly, and their arrays are frozen copies.
+The React adapter tracks `selector` and `isEqual` in the local cache of the getter passed to `useSyncExternalStore`. It records the committed selection in an effect, keeping concurrent renders free of shared ref mutations.

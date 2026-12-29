@@ -134,10 +134,10 @@ await second.promise; // "new"
 queue.pause();            // running commands finish; pending ones wait
 queue.resume();
 queue.clear("reset");     // cancels pending commands only
-await queue.drain();      // resolves when nothing is pending or running
+await queue.drain({ includeCancelled: true }); // also wait for cancelled tasks to settle
 ```
 
-`drain()` on a paused queue with pending commands resolves only after you resume or clear it. Create the queue with `autoStart: false` to start paused.
+By default, `drain()` waits for pending commands and uncancelled running commands. Pass `includeCancelled` as above to wait for cleanup or rollback of cancelled tasks. If a paused queue still has pending commands, either form waits until you resume or clear the queue. Set `autoStart: false` to start paused.
 
 ## HistoryManager
 
@@ -271,11 +271,11 @@ const unsubscribe = history.subscribe(() => {
 
 Notifications are batched in a microtask. Among the managers, only the queue exposes `batchNotifications: false` (custom `StoreEmitter` instances also accept it).
 
-## What is new in v0.2.0
+## Composition and lifecycle {#what-is-new-in-v0-2-0}
 
 ### One facade: `createEditorCore`
 
-`EditorCore` composes the queue, history and toolset. Each part accepts a ready instance or its options.
+`EditorCore` composes queue, history, and an optional toolset. Each part accepts an existing instance or configuration for a new one. Call `createEditorCore()` for a default queue and history in headless mode. This example also configures a toolset.
 
 ```ts
 import { CommandPriority, createEditorCore, type HistoryCommand } from "editor-command-core";
@@ -309,9 +309,47 @@ await editor.transactionQueued("Align nodes", async (tx) => {
 editor.dispose(); // toolset, queue, then history
 ```
 
+### Cancelling queued history work
+
+`executeQueued(command, options)` and `transactionQueued(label, fn, options)` pass the queue task signal to history. Pass an external signal in `options.signal` or call the handle's `cancel()` to abort the task. When using history directly, call `history.execute(command, { signal })` or `history.transaction(label, fn, { signal })`. Transaction callbacks and nested callbacks can read the signal through `tx.signal`.
+
+This example triggers cancellation after a command has been applied, before it can commit. The queue handle rejects immediately and history rolls back the completed command. The rollback `undo` hook runs without the aborted signal.
+
+```ts
+import { CommandCancelledError, createEditorCore } from "editor-command-core";
+
+const editor = createEditorCore();
+const controller = new AbortController();
+let x = 0;
+
+const handle = editor.transactionQueued("Move shape", async (tx) => {
+  await tx.execute({
+    label: "Move right",
+    execute(signal) {
+      signal?.throwIfAborted();
+      x += 10;
+    },
+    undo() {
+      x -= 10;
+    },
+  });
+  controller.abort();
+}, { signal: controller.signal });
+
+try {
+  await handle.promise;
+} catch (error) {
+  if (!(error instanceof CommandCancelledError)) throw error;
+}
+
+await editor.queue.drain({ includeCancelled: true });
+// x === 0, editor.history.getSnapshot().canUndo === false
+editor.dispose();
+```
+
 ### Telemetry and logging with `onEvent`
 
-`onEvent` exists on the queue, history and toolset. Listeners get frozen, typed events, and a throwing listener never affects the others.
+`onEvent` delivers frozen, typed events from the queue, history, and toolset. If a listener throws, the error goes to `onError` and delivery continues. `EditorCore` supplies a default `onError` to each new manager, and manager-specific options can override it. With no handler, the internal `reportAsyncError` uses global `reportError` or throws in a microtask. Import `EventEmitter<TEvent>` from the package root to emit your own events.
 
 ```ts
 const stopQueue = editor.queue.onEvent((event) => {
@@ -352,7 +390,7 @@ await history.execute({
 });
 ```
 
-Hook errors are reported asynchronously and never break history. If a rollback or recovery step fails, the rejection is a `RollbackFailureError` (`code === "ROLLBACK_FAILURE"`), meaning the document may no longer match the history cursor.
+Eviction hook errors go to the configured error handler and history continues. If a rollback or recovery step fails, the rejection is a `RollbackFailureError` (`code === "ROLLBACK_FAILURE"`), meaning the document may no longer match the history cursor.
 
 ### Standalone shortcuts
 
@@ -393,7 +431,7 @@ Every manager has `dispose()` and implements `Symbol.dispose`.
 | `PriorityCommandQueue` | Cancels pending and running commands; later `enqueue` throws. |
 | `HistoryManager` | Later and not-yet-started operations reject. |
 | `ToolsetManager` | Unbinds shortcuts and drops listeners. |
-| `EditorCore` | Disposes toolset, queue and history in order; collected errors are rethrown (`AggregateError` if several). |
+| `EditorCore` | Disposes the toolset if present, then the queue and history. Collected errors are rethrown (`AggregateError` if several). |
 
 ## Troubleshooting & Recipes
 
@@ -432,7 +470,7 @@ Set `maxEventLog: 0` when you stream events externally via `queue.onEvent(...)` 
 
 ### Dynamic `ToolsetManager` guards
 
-`canActivate` runs after `initial.onEnter` during construction, so initialize shared context inside `onEnter`. Whenever external `context` changes later, call `toolset.refresh()` so `availableTools` updates.
+The constructor calls the initial tool’s `onEnter`. The `canActivate` checks for `availableTools` run when the snapshot is computed, so shared context can be initialized in `onEnter`. After changing external `context`, call `toolset.refresh()` to refresh the snapshot.
 
 ## Next
 

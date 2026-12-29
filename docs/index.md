@@ -28,8 +28,8 @@ features:
     details: Rendering-agnostic ESM and CommonJS builds. UI frameworks are optional peer dependencies.
   - title: Modern Resource Management
     details: Every manager implements Symbol.dispose, so it works with the using declaration.
-  - title: Unified EditorCore (v0.2.0)
-    details: One createEditorCore facade over queue, history and toolset, backed by an O(log n) indexed heap and an O(1) ring buffer.
-  - title: Events and Eviction (v0.2.0)
-    details: Typed onEvent hooks, command.dispose and onEvict for resource cleanup, standalone shortcuts, and selector/isEqual adapters.
+  - title: Headless EditorCore
+    details: In v0.3.0 you can compose queue and history without a toolset. Queue cancellation reaches history and rolls back successfully executed commands before commit.
+  - title: Events and Snapshots
+    details: A public EventEmitter and configurable error handlers. Lazy snapshots reuse unchanged history stacks and recent-event arrays.
 ---
