@@ -48,7 +48,11 @@ export default defineConfig({
   rewrites: { ":page.ko.md": "ko/:page.md" },
   head: [
     ["link", { rel: "icon", type: "image/svg+xml", href: `${base}favicon.svg` }],
-    ["meta", { property: "og:image", content: "https://blueheartsworkshop.github.io/assets/notes/editor-command-core/architecture-pipeline.svg" }],
+    ["meta", { property: "og:image", content: `${site}og-image.png` }],
+    ["meta", { property: "og:image:width", content: "1200" }],
+    ["meta", { property: "og:image:height", content: "630" }],
+    ["meta", { name: "twitter:card", content: "summary_large_image" }],
+    ["meta", { name: "twitter:image", content: `${site}og-image.png` }],
   ],
   markdown: { config: bilingualLinks },
 
